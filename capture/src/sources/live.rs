@@ -1,12 +1,12 @@
 use std::fmt;
 use std::io;
 use std::net::IpAddr;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use pf_core::{Error, Observation, Result};
 use pnet::datalink::{self, Channel, Config, DataLinkReceiver, NetworkInterface};
 
-use crate::{decode, Source};
+use crate::{decode, Read, Source};
 
 /// How long a read waits before coming back empty-handed. It exists so the read
 /// loop is not wedged inside a syscall forever — a quiet interface still ticks
@@ -140,13 +140,32 @@ impl Source for LiveSource {
     }
 
     fn next_observation(&mut self) -> Result<Option<Observation>> {
+        // An interface is never exhausted: wait through idle spells rather
+        // than reporting end of stream.
         loop {
+            match self.next()? {
+                Read::Observation(observation) => return Ok(Some(observation)),
+                Read::Idle(_) => continue,
+                Read::End => return Ok(None),
+            }
+        }
+    }
+
+    fn next(&mut self) -> Result<Read> {
+        // Frames this source skips (its own host's, ARP) do not count as
+        // activity: a steady stream of them still idles once a read timeout
+        // has passed with nothing to give.
+        let started = Instant::now();
+        loop {
+            if started.elapsed() >= READ_TIMEOUT {
+                return Ok(Read::Idle(SystemTime::now()));
+            }
             let frame = match self.receiver.next() {
                 Ok(frame) => frame,
                 // Nothing arrived within the read timeout, or a signal cut the
-                // syscall short. An interface is never exhausted, so keep
-                // waiting rather than reporting end of stream.
-                Err(source) if is_retryable(&source) => continue,
+                // syscall short: hand the loop the time, so it can expire
+                // sessions that went quiet and notice a Ctrl+C.
+                Err(source) if is_retryable(&source) => return Ok(Read::Idle(SystemTime::now())),
                 Err(source) => {
                     return Err(Error::Capture(format!(
                         "read from `{}` failed: {source}",
@@ -171,7 +190,7 @@ impl Source for LiveSource {
                 if self.drop_sources.contains(&observation.source.addr) {
                     continue;
                 }
-                return Ok(Some(observation));
+                return Ok(Read::Observation(observation));
             }
         }
     }

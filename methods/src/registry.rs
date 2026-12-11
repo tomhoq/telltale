@@ -22,8 +22,10 @@ pub fn builtin_adapters() -> HashMap<&'static str, AdapterFactory> {
         ("ja4", adapters::ja4::build as AdapterFactory),
         ("ja4h", adapters::ja4h::build as AdapterFactory),
         ("ja4t", adapters::ja4t::build as AdapterFactory),
+        ("hassh", adapters::hassh::build as AdapterFactory),
         ("claimed", adapters::claimed::build as AdapterFactory),
         ("tcpcluster", adapters::tcpcluster::build as AdapterFactory),
+        ("scanner", adapters::scanner::build as AdapterFactory),
         ("fusion", adapters::fusion::build as AdapterFactory),
     ])
 }

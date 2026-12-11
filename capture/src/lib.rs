@@ -11,7 +11,21 @@ pub mod sources;
 
 pub use sources::{HoneypotLogSource, LiveSource, PcapFileSource, TcpdumpSource};
 
+use std::time::SystemTime;
+
 use pf_core::{Observation, Result};
+
+/// What one read from a [`Source`] gave.
+#[derive(Debug)]
+pub enum Read {
+    Observation(Observation),
+    /// Nothing arrived for a while; the source's clock says it is now this.
+    /// Lets the caller run its idle timeouts on a quiet interface, where no
+    /// packet would otherwise bring the loop round.
+    Idle(SystemTime),
+    /// Exhausted: no observation will ever come again.
+    End,
+}
 
 /// A stream of observations.
 ///
@@ -30,4 +44,16 @@ pub trait Source {
     /// ARP, a truncated header — are skipped internally rather than surfaced as
     /// errors, so a returned `Err` means the source itself is broken.
     fn next_observation(&mut self) -> Result<Option<Observation>>;
+
+    /// Next observation, or [`Read::Idle`] when a live source has waited a
+    /// while with nothing to give. What the pipeline's loop calls, so that
+    /// sessions time out on a quiet interface too. A source whose time comes
+    /// from its packets (a capture file, a log) never idles, and keeps this
+    /// default.
+    fn next(&mut self) -> Result<Read> {
+        Ok(match self.next_observation()? {
+            Some(observation) => Read::Observation(observation),
+            None => Read::End,
+        })
+    }
 }

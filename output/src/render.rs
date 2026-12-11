@@ -17,7 +17,6 @@ fn sorted_profiles(store: &ProfileStore) -> Vec<(&Endpoint, &Profile)> {
             match profile.verdict {
                 Verdict::Scanner => 0,
                 Verdict::Unknown => 1,
-                Verdict::Benign => 2,
             },
             endpoint.addr,
             endpoint.port,
@@ -206,7 +205,6 @@ fn confidence_label(confidence: Confidence) -> &'static str {
 fn verdict_label(verdict: Verdict) -> &'static str {
     match verdict {
         Verdict::Scanner => "SCANNER",
-        Verdict::Benign => "benign",
         Verdict::Unknown => "unknown",
     }
 }

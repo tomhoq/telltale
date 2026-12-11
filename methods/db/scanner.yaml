@@ -1,0 +1,368 @@
+# Probe rules for the `scanner` method (methods/src/adapters/scanner/probe.rs).
+#
+# Each rule names what a client is doing when its first bytes match it, and
+# how sure that is, on the spec's confidence scale:
+#   strong  - only a scanner or exploit sends this (a known exploit's path,
+#             Log4Shell's lookup, Nmap's own probe strings)
+#   likely  - almost only scanners (/.env, a bare HTTP/1.0 request)
+#   weak    - scanners mostly, but a real user could (a login page)
+#
+# A rule fires when ANY of its matchers matches (and the destination port is
+# in `ports`, when given). All matching is ASCII case-insensitive. HTTP paths
+# are matched percent-decoded once (`%2e%2e%2f` is `../`, `+` stays `+`).
+#
+#   http-methods      the request method is one of these (HTTP only)
+#   path-prefix       the request target starts with one of these (HTTP only)
+#   path-contains     the request target contains one of these (HTTP only)
+#   head-contains     the request head, headers too, contains one (HTTP only)
+#   payload-prefix    the client's bytes start with one of these (any protocol)
+#   payload-contains  the client's bytes contain one of these (any protocol)
+#   payload-exact     the client's bytes are exactly one of these, judged
+#                     once they are all in (the session is over, or they
+#                     are one whole HTTP request head)
+#
+# Strings are bytes: in a double-quoted string "\x16" is byte 0x16. Use
+# single quotes for anything with a backslash meant literally.
+#
+# `tool` names a tool the probe is particular to. It is shown in the
+# activity, never claimed as the client: the connection is the OS's own.
+
+probes:
+  # ---------------------------------------------------------------- exploits
+  # Known vulnerabilities, by the path or payload their public exploits use.
+
+  - name: Log4Shell JNDI lookup (CVE-2021-44228)
+    activity: exploit attempt
+    confidence: strong
+    head-contains: ['${jndi:', '${${', 'jndi:ldap:', 'jndi:rmi:', 'jndi:dns:']
+
+  - name: Shellshock (CVE-2014-6271)
+    activity: exploit attempt
+    confidence: strong
+    head-contains: ['() {']
+
+  - name: PHPUnit eval-stdin RCE (CVE-2017-9841)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/phpunit/src/util/php/eval-stdin.php, /eval-stdin.php]
+
+  - name: ThinkPHP 5 invokefunction RCE
+    activity: exploit attempt
+    confidence: strong
+    path-contains: ['think\app/invokefunction', 'invokefunction&function=']
+
+  - name: PHP-CGI argument injection (CVE-2012-1823, CVE-2024-4577)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [allow_url_include, auto_prepend_file=php://input]
+
+  - name: Laravel Ignition RCE (CVE-2021-3129)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/_ignition/execute-solution]
+
+  - name: Spring Cloud Gateway RCE (CVE-2022-22947)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/actuator/gateway/routes]
+
+  - name: F5 BIG-IP iControl REST (CVE-2022-1388)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/mgmt/tm/util/bash]
+
+  - name: FortiOS SSL VPN file read (CVE-2018-13379)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/remote/fgt_lang]
+
+  - name: Citrix ADC traversal (CVE-2019-19781)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/vpns/]
+
+  - name: Pulse Secure file read (CVE-2019-11510)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/dana/html5acc/guacamole/]
+
+  - name: Ivanti Connect Secure auth bypass (CVE-2023-46805)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/api/v1/totp/user-backup-code]
+
+  - name: Exchange ProxyShell (CVE-2021-34473)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [autodiscover.json?@]
+
+  - name: Exchange ProxyLogon (CVE-2021-26855)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/owa/auth/x.js]
+
+  - name: WebLogic console traversal (CVE-2020-14882)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [console.portal]
+
+  - name: Hadoop YARN unauthenticated RCE
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/ws/v1/cluster/apps/new-application]
+
+  - name: SAP NetWeaver Visual Composer upload (CVE-2025-31324)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/developmentserver/metadatauploader]
+
+  - name: Cisco IOS XE web UI (CVE-2023-20198)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [logoutconfirm.html?logon_hash=]
+
+  - name: TP-Link Archer command injection (CVE-2023-1389)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [';stok=/locale']
+
+  - name: Hikvision web language RCE (CVE-2021-36260)
+    activity: exploit attempt
+    confidence: strong
+    path-prefix: [/sdk/weblanguage]
+
+  # Router and camera exploits that IoT botnets (Mirai, Gafgyt, Mozi) spread by.
+
+  - name: GPON router RCE (CVE-2018-10561)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/gponform/diag_form]
+
+  - name: Huawei HG532 RCE (CVE-2017-17215)
+    activity: exploit attempt
+    confidence: strong
+    path-prefix: [/ctrlt/deviceupgrade_1]
+
+  - name: Realtek SDK miniigd UPnP RCE (CVE-2014-8361)
+    activity: exploit attempt
+    confidence: strong
+    path-prefix: [/picsdesc.xml]
+
+  - name: Netgear setup.cgi syscmd
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [todo=syscmd]
+
+  - name: Linksys tmUnblock.cgi (TheMoon)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/tmunblock.cgi]
+
+  - name: Zyxel ViewLog.asp injection (CVE-2017-18368)
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/cgi-bin/viewlog.asp]
+
+  - name: JAWS DVR web shell
+    activity: exploit attempt
+    confidence: strong
+    path-prefix: ['/shell?']
+
+  - name: D-Link login.cgi command injection
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/login.cgi?cli=]
+
+  - name: D-Link HNAP
+    activity: product recon
+    confidence: likely
+    path-prefix: [/hnap1]
+
+  - name: Realtek boa router login
+    activity: login attempt
+    confidence: likely
+    path-contains: [/boaform/admin/formlogin]
+
+  # ------------------------------------------------- injection, any target
+
+  - name: dropper commands
+    activity: exploit attempt
+    confidence: strong
+    path-contains: ['wget http', 'wget+http', 'curl http', 'curl+http', 'cd /tmp', 'cd+/tmp', 'chmod 777', 'chmod+777', '/bin/busybox', 'tftp -g', '|sh', '| sh']
+    # In any protocol (a telnet session, a POST body): what downloads and
+    # runs a payload, not what an admin might type.
+    payload-contains: ['wget http', 'curl http', 'tftp -g', 'chmod 777']
+
+  - name: file read by traversal
+    activity: exploit attempt
+    confidence: strong
+    path-contains: [/etc/passwd, /etc/shadow, win.ini, boot.ini, /proc/self/environ]
+
+  - name: path traversal
+    activity: injection
+    confidence: likely
+    path-contains: ['../', '..\']
+
+  # Not a bare `${` or `#{`: ad-tech cookie-sync links carry unexpanded
+  # macros (`puid=${TM_USER_ID}`, `#{user.id}`) in their query strings, 157
+  # benign requests on CIC-IDS2017 Monday. These are what an injection
+  # carries: an object reference, a Java class, an arithmetic test.
+  - name: expression injection (OGNL, EL, template)
+    activity: injection
+    confidence: likely
+    path-contains: ['${@', '${(#', '%{(#', '${#', '#{t(', '${t(', 'java.lang.runtime', '.getruntime()', 'freemarker.template', '${7*7}', '#{7*7}', '{{7*7}}', '${{7*7}}', '${script:', '${env:']
+
+  - name: SQL injection
+    activity: injection
+    confidence: likely
+    path-contains: [union select, union all select, union+select, "' or '1'='1", or 1=1--, information_schema, waitfor delay, 'sleep(']
+
+  - name: cross-site scripting
+    activity: injection
+    confidence: likely
+    path-contains: ['<script', 'javascript:', 'onerror=']
+
+  # ---------------------------------------------------------- secret hunting
+  # Files no one fetches from someone else's server but a scanner hoping
+  # they were left in the web root.
+
+  - name: credentials and keys
+    activity: secret hunting
+    confidence: strong
+    path-contains: [/.env, /.git/, /.git-credentials, /.aws/, /.ssh/, /id_rsa, /id_ed25519, /.docker/config.json, /.kube/config, terraform.tfstate, /.bash_history, /.npmrc, /.pypirc]
+
+  - name: config and backup files
+    activity: secret hunting
+    confidence: likely
+    path-contains: [/.svn/, /.hg/, /.htpasswd, /.ds_store, /.vscode/sftp.json, /sftp-config.json, wp-config.php.bak, wp-config.php~, wp-config.php.save, /config.php.bak, /backup.sql, /dump.sql, /database.sql, /db.sql, /backup.zip, /backup.tar.gz, /docker-compose.yml, /appsettings.json, /storage/logs/laravel.log, /.travis.yml, /.circleci/]
+
+  # `info.php` only at the root: an ad server's `/adserver/info.php?action=`
+  # is benign (CIC-IDS2017 Monday).
+  - name: server information pages
+    activity: recon
+    confidence: likely
+    path-prefix: [/info.php, /test.php]
+    path-contains: [/phpinfo.php, /server-status, /server-info, /actuator/env, /_profiler/phpinfo, /debug/default/view, /telescope/requests]
+
+  # -------------------------------------------------- products and logins
+  # Real users visit their own admin pages too: weak on their own.
+
+  - name: admin and login pages
+    activity: login probe
+    confidence: weak
+    path-contains: [/wp-login.php, /xmlrpc.php, /phpmyadmin, /pma/, /myadmin/, /manager/html, /administrator/index.php, /user/login, /login.action, /owa/auth/logon.aspx, /remote/login, /global-protect/login.esp, /+cscoe+/, /dana-na/, /webui/, /geoserver/web, /solr/admin, /console/login]
+
+  - name: phpMyAdmin setup script
+    activity: exploit attempt
+    confidence: likely
+    path-contains: [/scripts/setup.php]
+
+  - name: Docker API probe
+    activity: product recon
+    confidence: likely
+    ports: [2375, 2376]
+    path-prefix: [/containers/, /version, /info, /_ping, /images/, /v1.]
+
+  # --------------------------------------------------------- proxy checks
+
+  - name: open proxy check
+    activity: proxy check
+    confidence: weak
+    http-methods: [CONNECT]
+    path-prefix: ['http://', 'https://']
+
+  # ---------------------------------------------- wrong protocol for port
+
+  - name: HTTP on a TLS port
+    activity: protocol probe
+    confidence: likely
+    ports: [443, 465, 636, 853, 990, 993, 995, 8443]
+    payload-prefix: ['get ', 'post ', 'head ', 'options ']
+
+  - name: HTTP on the SSH port
+    activity: protocol probe
+    confidence: likely
+    ports: [22, 2222]
+    payload-prefix: ['get ', 'post ', 'head ', 'options ']
+
+  - name: TLS on the HTTP port
+    activity: protocol probe
+    confidence: likely
+    ports: [80]
+    payload-prefix: ["\x16\x03"]
+
+  # ------------------------------------------------ Nmap service detection
+  # From nmap-service-probes. The bare ones (no headers) are what Nmap -sV
+  # and banner grabbers send; no browser or library sends them.
+
+  - name: Nmap FourOhFourRequest
+    activity: service detection
+    tool: nmap
+    confidence: strong
+    path-contains: ['/nice ports,/trinity.txt.bak']
+
+  - name: Nmap SIPOptions
+    activity: service detection
+    tool: nmap
+    confidence: strong
+    payload-contains: ['sip:nm sip/2.0', '<sip:nm@nm>']
+
+  - name: Nmap TerminalServerCookie
+    activity: service detection
+    tool: nmap
+    confidence: strong
+    payload-contains: [mstshash=nmap]
+
+  - name: Nmap HTTPOptions
+    activity: service detection
+    tool: nmap
+    confidence: likely
+    payload-exact: ["OPTIONS / HTTP/1.0\r\n\r\n"]
+
+  - name: Nmap RTSPRequest
+    activity: service detection
+    tool: nmap
+    confidence: likely
+    payload-exact: ["OPTIONS / RTSP/1.0\r\n\r\n"]
+
+  - name: bare HTTP/1.0 request
+    activity: banner grab
+    confidence: likely
+    payload-exact: ["GET / HTTP/1.0\r\n\r\n", "HEAD / HTTP/1.0\r\n\r\n"]
+
+  - name: Nmap GenericLines
+    activity: service detection
+    confidence: weak
+    payload-exact: ["\r\n\r\n"]
+
+  - name: Nmap Help
+    activity: service detection
+    confidence: weak
+    payload-exact: ["HELP\r\n"]
+
+  # -------------------------------------------------------- bot commands
+  # After a telnet or SSH login, what IoT bots type. Mirai and its forks
+  # escape the shell (`enable`, `system`, `shell`, `sh`, `linuxshell`) and
+  # check for BusyBox with an applet that does not exist (`/bin/busybox
+  # MIRAI`) before downloading themselves.
+
+  - name: BusyBox check
+    activity: bot commands
+    confidence: strong
+    payload-contains: [/bin/busybox]
+
+  # `linuxshell` is no command anyone types: Mirai forks send it, with
+  # `enable`, `system`, `shell` and `sh`, to get from a router's CLI to a
+  # shell. On the honeypot, 82 telnet sessions in an hour.
+  - name: Mirai-style shell escape
+    activity: bot commands
+    confidence: strong
+    payload-contains: [linuxshell]
+
+  # Passwords from Mirai's built-in list (the factory defaults of DVRs,
+  # cameras and routers it was written for). An owner may log in with one,
+  # so not strong on its own.
+  - name: Mirai default credentials
+    activity: login brute force
+    confidence: likely
+    payload-contains: [xc3511, vizxv, 7ujmko0, xmhdipc, juantech, klv1234, klv123, hi3518, jvbzd, zlxx., zte521, meinsm, smcadmin, ikwb]

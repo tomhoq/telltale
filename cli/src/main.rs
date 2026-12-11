@@ -6,15 +6,16 @@ mod config;
 mod pick;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pf_capture::sources::{HoneypotLogSource, LiveSource, PcapFileSource, TcpdumpSource};
-use pf_capture::Source;
+use pf_capture::{Read, Source};
 use pf_core::{attribute_key, Endpoint, Evidence, Observation, Session};
-use pf_dispatch::{Assembler, Dispatcher, Emitted, Job};
+use pf_dispatch::{Assembler, Dispatcher, Emitted, Job, SourceTracker};
 use pf_methods::{MethodTiming, Registry};
 use pf_output::{
     render_json, render_line, render_pretty, render_pretty_block, render_text, BatchConsumer, InferenceConsumer,
@@ -234,6 +235,9 @@ fn run(
     };
     let (dispatcher, results) = Dispatcher::spawn(config.workers, analyze);
     let mut assembler = Assembler::new(config.session_timeout());
+    // Cross-session counts per source address, attached to every snapshot
+    // handed to the methods (scanner detection reads them).
+    let mut tracker = SourceTracker::new(config.source_window(), config.source_cap);
 
     // Results are consumed off a dedicated thread as they arrive. `live` and
     // `tcpdump` never end on their own, so in inference mode anything that
@@ -281,32 +285,65 @@ fn run(
     let started = Instant::now();
     let mut stages = StageTimes::default();
     let mut packets: u64 = 0;
+    // Ctrl+C stops reading and finishes every open session, so each still
+    // gets its final pass and the summary prints. A second one quits at once.
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = Arc::clone(&stop);
+        let installed = ctrlc::set_handler(move || {
+            if stop.swap(true, Ordering::SeqCst) {
+                std::process::exit(130);
+            }
+            eprintln!("\nstopping: finishing open sessions (Ctrl+C again to quit at once)");
+        });
+        if let Err(error) = installed {
+            tracing::warn!(%error, "Ctrl+C will stop the run without finishing open sessions");
+        }
+    }
     loop {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
         let reading = Instant::now();
-        let next = source.next_observation()?;
+        let next = source.next()?;
         stages.capture += reading.elapsed();
-        let Some(observation) = next else { break };
-        packets += 1;
-        let now = observation.at;
-        log_observation(&observation);
+        // A live source idles when nothing arrives for a moment, so that
+        // sessions still time out, and Ctrl+C is noticed, on a quiet interface.
+        let (now, observation) = match next {
+            Read::Observation(observation) => (observation.at, Some(observation)),
+            Read::Idle(now) => (now, None),
+            Read::End => break,
+        };
+        if let Some(observation) = observation {
+            packets += 1;
+            log_observation(&observation);
 
-        let assembling = Instant::now();
-        let emitted = assembler.ingest(observation);
-        stages.assembly += assembling.elapsed();
-        let dispatching = Instant::now();
-        match emitted {
-            Emitted::Opened(key) | Emitted::Updated(key) => {
-                // In streaming mode every new observation is a chance to refine
-                // the verdict; in batch mode we wait for the session to finish.
-                if config.output == OutputMode::InferenceTime {
+            let assembling = Instant::now();
+            let emitted = assembler.ingest(observation);
+            stages.assembly += assembling.elapsed();
+            let dispatching = Instant::now();
+            match emitted {
+                Emitted::Opened(key) | Emitted::Updated(key) => {
                     if let Some(session) = assembler.get(&key) {
-                        submit(&dispatcher, session.clone(), false);
+                        if matches!(emitted, Emitted::Opened(_)) {
+                            let tracking = Instant::now();
+                            tracker.opened(session);
+                            stages.sources += tracking.elapsed();
+                        }
+                        // In streaming mode every new observation is a chance to
+                        // refine the verdict; in batch mode we wait for the
+                        // session to finish.
+                        if config.output == OutputMode::InferenceTime {
+                            let mut snapshot = session.clone();
+                            tracker.stamp(&mut snapshot);
+                            submit(&dispatcher, snapshot, false);
+                        }
                     }
                 }
+                Emitted::Finished(session) => finish(&dispatcher, &mut tracker, vec![session], &mut stages),
             }
-            Emitted::Finished(session) => submit(&dispatcher, session, true),
+            stages.dispatch += dispatching.elapsed();
         }
-        stages.dispatch += dispatching.elapsed();
 
         // The timeout is what stops a method that is waiting on a stage from
         // pinning a session open forever.
@@ -314,9 +351,10 @@ fn run(
         let expired = assembler.expire(now);
         stages.assembly += assembling.elapsed();
         let dispatching = Instant::now();
-        for session in expired {
-            submit(&dispatcher, session, true);
-        }
+        finish(&dispatcher, &mut tracker, expired, &mut stages);
+        let tracking = Instant::now();
+        tracker.expire(now);
+        stages.sources += tracking.elapsed();
         stages.dispatch += dispatching.elapsed();
     }
 
@@ -324,9 +362,7 @@ fn run(
     let remaining = assembler.drain();
     stages.assembly += assembling.elapsed();
     let dispatching = Instant::now();
-    for session in remaining {
-        submit(&dispatcher, session, true);
-    }
+    finish(&dispatcher, &mut tracker, remaining, &mut stages);
     stages.dispatch += dispatching.elapsed();
 
     // Closing the queue lets the workers finish and the result channel close,
@@ -366,10 +402,12 @@ fn run(
 /// Time spent in each of the tool's own stages over a run, for `--timings`.
 #[derive(Default)]
 struct StageTimes {
-    /// Reading and decoding packets (`Source::next_observation`).
+    /// Reading and decoding packets (`Source::next`).
     capture: Duration,
     /// Assigning packets to sessions, and timeouts (`Assembler`).
     assembly: Duration,
+    /// Counting sessions per source address (`SourceTracker`).
+    sources: Duration,
     /// Handing sessions to the workers: in inference mode, a snapshot of the
     /// session on every packet.
     dispatch: Duration,
@@ -415,7 +453,10 @@ fn render_timings(
     let tool = [
         ("capture", "main", stages.capture),
         ("assembly", "main", stages.assembly),
-        ("dispatch", "main", stages.dispatch),
+        ("sources", "main", stages.sources),
+        // Every `sources` timing is taken inside a `dispatch` one; taken out
+        // here so the two do not count it twice.
+        ("dispatch", "main", stages.dispatch.saturating_sub(stages.sources)),
         ("output", "consumer", stages.output),
         ("summary", "main", stages.summary),
     ];
@@ -440,6 +481,21 @@ fn render_timings(
 
 fn submit(dispatcher: &Dispatcher, session: Session, is_final: bool) {
     dispatcher.submit(Job { session, is_final });
+}
+
+/// Hand finished sessions over for their last pass. All of them are counted
+/// as ended before any is stamped, so sessions that end together (a scan's
+/// probes timing out at once) each see the others' outcome.
+fn finish(dispatcher: &Dispatcher, tracker: &mut SourceTracker, sessions: Vec<Session>, stages: &mut StageTimes) {
+    let tracking = Instant::now();
+    for session in &sessions {
+        tracker.finished(session);
+    }
+    stages.sources += tracking.elapsed();
+    for mut session in sessions {
+        tracker.stamp(&mut session);
+        submit(dispatcher, session, true);
+    }
 }
 
 /// One line per observation as it comes off the source, at `--debug`/

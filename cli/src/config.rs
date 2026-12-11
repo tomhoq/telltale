@@ -36,6 +36,18 @@ pub struct PipelineConfig {
     /// `--both-directions`.
     #[serde(default)]
     pub both_directions: bool,
+
+    /// The cross-session tracker's window, in seconds. A source address's
+    /// counts (ports, hosts, failed handshakes) cover the current window and
+    /// the one before; a source that opens nothing for a whole window is
+    /// forgotten.
+    #[serde(default = "default_source_window_secs")]
+    pub source_window_secs: u64,
+
+    /// Most distinct ports, and most distinct hosts, the tracker remembers
+    /// per source address. Bounds its memory; counts past it are lower bounds.
+    #[serde(default = "default_source_cap")]
+    pub source_cap: usize,
 }
 
 /// The decision that shapes everything else.
@@ -61,6 +73,10 @@ impl PipelineConfig {
     pub fn session_timeout(&self) -> Duration {
         Duration::from_secs(self.session_timeout_secs)
     }
+
+    pub fn source_window(&self) -> Duration {
+        Duration::from_secs(self.source_window_secs)
+    }
 }
 
 impl Default for PipelineConfig {
@@ -71,8 +87,18 @@ impl Default for PipelineConfig {
             workers: default_workers(),
             output: OutputMode::InferenceTime,
             both_directions: false,
+            source_window_secs: default_source_window_secs(),
+            source_cap: default_source_cap(),
         }
     }
+}
+
+fn default_source_window_secs() -> u64 {
+    600
+}
+
+fn default_source_cap() -> usize {
+    1024
 }
 
 fn default_manifest_dir() -> String {
