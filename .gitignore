@@ -3,3 +3,6 @@
 .agents
 .claude
 skills-lock.json
+
+# Raw network captures (real traffic): keep local
+/office-pcaps/
