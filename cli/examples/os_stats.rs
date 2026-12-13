@@ -7,7 +7,9 @@
 //! `session  client  server  method  key  value  confidence`
 //!
 //! plus one `#session` row per analysed session, so connections no method
-//! said anything about are counted too.
+//! said anything about are counted too. Sessions are counted per source
+//! address as the CLI does (`SourceTracker`), so the scanner method sees its
+//! sweeps.
 //!
 //! ```text
 //! cargo run --release -p pf-cli --example os_stats -- methods/manifests capture.pcap > out.tsv
@@ -22,7 +24,7 @@ use pcap_file::pcap::PcapReader;
 use pcap_file::DataLink;
 use pf_capture::decode;
 use pf_core::{Observation, Session, SessionKey, TcpHeader, Transport};
-use pf_dispatch::{Assembler, Emitted};
+use pf_dispatch::{Assembler, Emitted, SourceTracker};
 use pf_methods::Registry;
 
 fn decode_packet(datalink: DataLink, data: &[u8], at: SystemTime) -> Option<Observation> {
@@ -64,13 +66,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let datalink = reader.header().datalink;
     let mut out = BufWriter::new(io::stdout().lock());
     let mut assembler = Assembler::new(Duration::from_secs(30));
+    let mut tracker = SourceTracker::new(Duration::from_secs(600), 1024);
     let mut packets = 0u64;
     let sessions = std::cell::Cell::new(0u64);
 
     // Only the OS answers are written, and a session is kept to its first
     // packets: the methods read the handshake and the first request, and a
     // long flow's every packet would otherwise sit in memory until it ends.
-    const KEYS: [&str; 10] = [
+    const KEYS: [&str; 17] = [
         "os",
         "versions",
         "hint",
@@ -81,6 +84,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "os-inconsistent",
         "client-ambiguous",
         "client-inconsistent",
+        // The scanner verdict and the scanner method.
+        "verdict",
+        "scanner-signals",
+        "activity",
+        "crafted",
+        "probe",
+        "sweep",
+        "user-agent",
     ];
     const MAX_PACKETS: u32 = 64;
     let mut seen: std::collections::HashMap<SessionKey, u32> = Default::default();
@@ -129,21 +140,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if *n > MAX_PACKETS {
             continue;
         }
-        if let Emitted::Finished(s) = assembler.ingest(obs) {
-            seen.remove(&s.key);
-            analyse(s, &mut out)?;
-        }
-        if packets % 4096 == 0 {
-            for s in assembler.expire(at) {
+        match assembler.ingest(obs) {
+            Emitted::Opened(key) => {
+                if let Some(s) = assembler.get(&key) {
+                    tracker.opened(s);
+                }
+            }
+            Emitted::Updated(_) => {}
+            Emitted::Finished(s) => {
                 seen.remove(&s.key);
+                tracker.finished(&s);
+                let mut s = s;
+                tracker.stamp(&mut s);
                 analyse(s, &mut out)?;
             }
+        }
+        if packets % 4096 == 0 {
+            // All counted as ended before any is stamped, as the CLI does.
+            let expired = assembler.expire(at);
+            for s in &expired {
+                seen.remove(&s.key);
+                tracker.finished(s);
+            }
+            for mut s in expired {
+                tracker.stamp(&mut s);
+                analyse(s, &mut out)?;
+            }
+            tracker.expire(at);
         }
         if packets % 10_000_000 == 0 {
             eprintln!("{packets} packets, {} sessions", sessions.get());
         }
     }
-    for s in assembler.drain() {
+    let remaining = assembler.drain();
+    for s in &remaining {
+        tracker.finished(s);
+    }
+    for mut s in remaining {
+        tracker.stamp(&mut s);
         analyse(s, &mut out)?;
     }
     out.flush()?;

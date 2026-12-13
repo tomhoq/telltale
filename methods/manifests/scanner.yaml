@@ -1,0 +1,92 @@
+name: scanner
+description: >
+  Scanner detection from what the fingerprint databases do not read. Names
+  the tool from header fields it crafts (ZMap's IP ID, masscan's IP ID
+  formula, Mirai's sequence number, Nmap's OS-probe timestamp, a SYN with no
+  options). Names what the endpoint is doing from stealth-scan flags, the
+  probes its first bytes carry (recon and exploit paths, Nmap's service
+  probes, bot commands), and what its address did across sessions (port
+  scans, host sweeps).
+enabled: true
+
+# Runs from the first packet: the craft is in the SYN.
+required-stage: connect
+
+invocation:
+  # Re-run as the session grows (the client's RST, its first bytes, its
+  # address's other sessions), Partial until what it reads is all in: the
+  # request head, max-bytes of payload, or max-segments segments.
+  trigger: every-observation
+  priority: 60
+  budget-ms: 50
+
+database:
+  path: ../db/scanner.yaml
+  format: rules
+
+output:
+  fields:
+    - name: client
+      description: >
+        The tool whose crafted packets these are (zmap, masscan, nmap, mirai scanner), or
+        scanner when the packets are crafted and no tool is known. Only from the packets'
+        craft, never from behaviour: a scanner using the OS's own stack keeps its OS in fusion.
+    - name: activity
+      description: >
+        What the endpoint is doing, strongest first: a stealth scan, a port scan or host sweep,
+        Nmap's OS detection, an exploit attempt, secret hunting. Fusion's verdict weighs it as
+        scan-activity.
+    - name: crafted
+      kind: flag
+      description: The packet artefacts found, e.g. "initial ttl 255, no tcp options, ip-id 54321 (zmap)".
+    - name: probe
+      kind: raw-signature
+      description: The probe rules the client's first bytes matched, then its request line or first bytes.
+    - name: sweep
+      kind: flag
+      description: >
+        Its address across sessions: distinct ports and hosts, sessions and time span, and how
+        many of its ended sessions never completed a handshake. Only once it is broad enough to
+        mention (sweep-ports or sweep-hosts).
+
+params:
+  # The probe rules read at most this much of what the client sent...
+  max-bytes: 4096
+  # ...and the method looks at no more than this many of its segments. A
+  # telnet bot's commands come after its login and option negotiation.
+  max-segments: 96
+
+  # --- across sessions (the source address's SourceActivity) ---
+
+  # Distinct destination ports from one address before it is a port scan,
+  # and distinct hosts before it is a host sweep.
+  sweep-ports: 10
+  sweep-hosts: 25
+  # This many times either is a breadth no ordinary client reaches: Strong
+  # with failures, and (ports only) Likely without.
+  wide-factor: 10
+  # Share of its ended TCP sessions that never completed a handshake before
+  # its attempts count as failing, and how many must have ended first.
+  failed-share: 0.5
+  min-finished: 5
+
+  # --- craft: an OS's option layout at a TTL that OS never sends ---
+
+  # Option layouts (SYN option order; a trailing eol is ignored) that only
+  # one OS family sends, and the initial TTL it sends them at. A SYN with one
+  # of these layouts at another initial TTL (the received TTL rounded up to
+  # 64, 128 or 255: TTL only falls on the way) copied the layout, not the
+  # stack. `crafted` says so, and `client` is scanner (Likely) unless the
+  # client completed the handshake. IPv4 only: over IPv6 the hop limit is the
+  # router's advertisement, not the OS's. From the thesis's labeled hosts (785,219
+  # connections): each layout below came from one family at one initial TTL.
+  # Left out: Windows' mss,nop,ws,sok,ts (3 hosts), which p0f.fp has for
+  # FreeBSD at 64. p0f.fp also has Solaris 10 sending the Windows layout at
+  # 64 (window 34 x MSS, scale 0): a false flag if one fails a handshake, but
+  # no SYN of that shape is in MAWI 2017 or 2026.
+  # Remove the list to turn the check off.
+  layout-ttl:
+    - {family: windows, ttl: 128, layout: [mss, nop, ws, nop, nop, sok]}      # 8 hosts
+    - {family: linux, ttl: 64, layout: [mss, sok, ts, nop, ws]}               # 23 hosts
+    - {family: linux, ttl: 64, layout: [mss, nop, nop, sok, nop, ws]}         # 2 hosts (timestamps off)
+    - {family: macos, ttl: 64, layout: [mss, nop, ws, nop, nop, ts, sok]}     # 6 hosts

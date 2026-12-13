@@ -1,0 +1,52 @@
+name: hassh
+description: >
+  HASSH SSH client fingerprint (Salesforce): the MD5 of the key exchange,
+  cipher, MAC and compression lists in the client's KEXINIT. Labels the
+  client from the clients known to make each hash, or else from the
+  identification strings it was seen with, and flags a client whose own
+  identification string names something else.
+enabled: true
+
+required-stage: app-data
+
+invocation:
+  # Waits for the KEXINIT (Partial with the banner until then), Complete once
+  # it is read or the client's first bytes are not SSH.
+  trigger: stage-reached
+  priority: 85
+  budget-ms: 50
+
+database:
+  # Every .csv in the directory: hasshGen's (clients run to make their hash)
+  # and hassh-clients' (identification strings seen with each hash).
+  path: ../db/hassh
+  format: hassh-csv-dir
+
+output:
+  fields:
+    - name: client
+      description: >
+        The clients known to make this hash, with versions (OpenSSH 7.6p1): Strong when one
+        product and nothing else was seen with it. Otherwise the software its identification
+        strings named (libssh, Go): what clients claimed, one name Likely, several Weak.
+    - name: banner-mismatch
+      kind: flag
+      description: >
+        The client's identification string names software that neither made this hash nor
+        was seen with it, e.g. "says PuTTY, hash seen with Go". Bots set their banner;
+        their library sets the algorithm lists.
+    - name: banner
+      kind: raw-signature
+      description: The client's identification string as sent, e.g. SSH-2.0-OpenSSH_9.6.
+    - name: hassh
+      kind: raw-signature
+      description: The HASSH, md5 of kex;enc;mac;comp (client to server).
+
+params:
+  # A hash seen with more distinct products than this names none of them:
+  # several libraries' defaults share it.
+  max-products: 3
+  # Never read more than this much of the client's stream for the KEXINIT.
+  # Above the largest KEXINIT a real client sends (a few KiB with
+  # post-quantum key exchange).
+  max-bytes: 16384

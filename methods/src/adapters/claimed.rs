@@ -6,9 +6,10 @@
 //! any tool can send any User-Agent. The output is a claim, for `fusion` to
 //! check against the fingerprints, never a finding on its own.
 //!
-//! SSH/FTP banners are a natural future extension (the manifest's
-//! `required-stage: app-data` is already protocol-agnostic) but nothing
-//! needs them yet, so this only looks at HTTP for now.
+//! The SSH identification string is reported by `hassh`, next to the
+//! fingerprint it can be checked against. FTP banners would fit here (the
+//! manifest's `required-stage: app-data` is already protocol-agnostic) but
+//! nothing needs them yet, so this only looks at HTTP for now.
 
 use std::path::Path;
 

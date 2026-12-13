@@ -20,6 +20,14 @@ captures.
 | `per_version.py` | per true label: what each method answers and how often it's right (the appendix) |
 | `evaluate.py` | the first per-dataset evaluation (coverage, family right, flags) |
 | `majority.py` | fusion against a plain majority vote on MAWI: ties, scanner rule, undecided |
+| `run-scanner-eval.sh` | [scanner-2026-12.md](../scanner-2026-12.md): `os_stats` on the honeypot, CIC Monday, the CIC Friday extract and both MAWI samples, with every manifest and again without `scanner.yaml`, then `scanner_compare.py` on each pair |
+| `scanner_compare.py` | one capture with the scanner method against without: verdict moves, tools named, activities, OS answers withheld, sweeping sources |
+| `scanner_vs_ja4.py` | per capture, sessions and source addresses the scanner method and the JA4 methods each detect as scanners, their overlap, and where they name different tools |
+| `scanner_calibrate.py` | straight from a capture (dpkt, no Telltale): how many SYNs carry each tool's tell (ZMap's IP ID, masscan's IP ID formula, Mirai's sequence number, Nmap's OS-probe timestamp, no options, TTL 255), and invalid flag combinations |
+| `run-deployment.sh` | [deployment-2026-12.md](../deployment-2026-12.md): Telltale on the honeypot hour (JSON profiles) and on the merged web-server captures (`os_stats`); the server and office addresses come from environment variables |
+| `deployment_stats.py` | the deployment tables: per honeypot endpoint (verdict, which method gives an OS) and per web-server session (known address against every other client) |
+| `merge_pcaps.py` | concatenates the hourly web-server captures, dropping the tail of a capture cut off mid-packet |
+| `extract_hosts.py` | the packets to or from given hosts, pcap or pcapng in, pcap out; the CIC Friday extract |
 
 Usage:
 
@@ -31,6 +39,14 @@ python majority.py name=file.tsv ...
 
 `labeled.jsonl` is the thesis's `data/test/merged/labeled.jsonl`. `majority.py` needs
 `evaluate.py` next to it, and `per_version.py` needs `compare.py`.
+
+```
+bash run-scanner-eval.sh            # writes D:\Documents\telltale-stats\scanner-eval
+python scanner_compare.py with.tsv without.tsv [top]
+python scanner_vs_ja4.py <fusion.yaml> name=with.tsv ...
+python scanner_calibrate.py <capture> [--src IP] [--http]
+python extract_hosts.py <in> <out.pcap> <host> [<host> ...]
+```
 
 The scripts behind the earlier [os-coverage-2026-11.md](../os-coverage-2026-11.md)
 (`stats.py`, `venn.py`) were kept in a temporary folder and are lost. `evaluate.py` and

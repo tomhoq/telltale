@@ -41,6 +41,13 @@ pub enum FirstRequest {
 /// small one. A segment identical to one already taken is skipped as a
 /// retransmission.
 pub fn first_request(ctx: &Context<'_>, max_bytes: usize) -> FirstRequest {
+    read_request(initiator_stream(ctx, max_bytes), ctx.is_final, max_bytes)
+}
+
+/// The start of what the session's initiator sent, any protocol: its
+/// payloads joined in arrival order, up to `max_bytes`, a segment identical
+/// to one already taken skipped as a retransmission.
+pub fn initiator_stream(ctx: &Context<'_>, max_bytes: usize) -> Vec<u8> {
     let initiator = ctx.session.initiator;
     let mut stream: Vec<u8> = Vec::new();
     let mut taken: Vec<&[u8]> = Vec::new();
@@ -56,14 +63,19 @@ pub fn first_request(ctx: &Context<'_>, max_bytes: usize) -> FirstRequest {
         let room = max_bytes - stream.len();
         stream.extend_from_slice(&payload[..payload.len().min(room)]);
     }
+    stream
+}
 
+/// [`first_request`] over a stream already joined by [`initiator_stream`]
+/// with the same `max_bytes`; `is_final` says the session is over.
+pub fn read_request(mut stream: Vec<u8>, is_final: bool, max_bytes: usize) -> FirstRequest {
     if stream.is_empty() {
         return FirstRequest::Nothing;
     }
     match starts_like_http(&stream) {
         Some(false) => return FirstRequest::NotHttp,
         None => {
-            return if ctx.is_final || stream.len() >= max_bytes {
+            return if is_final || stream.len() >= max_bytes {
                 FirstRequest::NotHttp
             } else {
                 FirstRequest::Incomplete
@@ -75,7 +87,7 @@ pub fn first_request(ctx: &Context<'_>, max_bytes: usize) -> FirstRequest {
     if let Some(end) = head_end(&stream) {
         stream.truncate(end);
         FirstRequest::Head(stream)
-    } else if ctx.is_final || stream.len() >= max_bytes {
+    } else if is_final || stream.len() >= max_bytes {
         FirstRequest::Head(stream)
     } else {
         FirstRequest::Incomplete

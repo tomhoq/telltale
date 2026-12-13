@@ -18,3 +18,13 @@ output: inference-time
 # initiator (the attacker, on a honeypot), not the honeypot's own responses.
 # Set true, or pass --both-directions, to hand methods both sides.
 both-directions: false
+
+# Cross-session tracking, for scanner detection: every session snapshot
+# carries what its initiator's address has done recently (distinct ports
+# and hosts, handshakes it never completed), counted over the current
+# window and the one before it: one to two windows of history. A source
+# that opens nothing for a whole window is forgotten.
+source-window-secs: 600
+# Most distinct ports, and most distinct hosts, remembered per source: bounds
+# memory against a source scanning everything. Counts past it are lower bounds.
+source-cap: 1024

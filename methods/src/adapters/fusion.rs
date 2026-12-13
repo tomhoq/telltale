@@ -26,14 +26,19 @@
 //! manifest directory: `connect` and `established` are transport,
 //! `tls-client-hello` and `app-data` application.
 //!
-//! The scanner verdict (`verdict`) is still a placeholder: its scoring is a
-//! TODO, and it is emitted only once it reaches the threshold.
+//! 7. *Verdict.* A score that adds up a fixed set of signals, each with its
+//!    own weight from the manifest's `weights` (see [`Signal`]). `scanner` at
+//!    or above `threshold`, nothing below it, where the profile stays
+//!    `unknown`. Never `benign`: a session with no signal is not evidence
+//!    that its endpoint is harmless. The score and the signals that fired
+//!    come with it.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use pf_core::{
-    Confidence, Context, Evidence, FieldKind, Method, MethodManifest, Outcome, Result, Stage, Verdict,
+    Confidence, Context, Endpoint, Evidence, FieldKind, Method, MethodManifest, Outcome, Result, Stage,
+    TcpHeader, Verdict,
 };
 use serde::Deserialize;
 
@@ -226,6 +231,97 @@ impl ConfidenceValues {
     }
 }
 
+/// What the scanner score adds up. Each signal counts its weight times its
+/// strength (0 to 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Signal {
+    /// A fingerprint (any method but `claimed`) names a client in one of the
+    /// `verdict-categories`: ja4t's `masscan`, tcpcluster's `scanner`.
+    /// Strength: the best such claim's confidence value.
+    FingerprintKnownScanner,
+    /// A packet's craft names such a tool (the scanner method's `client`:
+    /// masscan's IP ID, ZMap's, Mirai's sequence number). Read from header
+    /// fields no SYN fingerprint looks at, so it is a second, independent
+    /// witness and adds to `FingerprintKnownScanner` rather than sharing
+    /// it: the two agreeing are a verdict mid-session, either alone waits
+    /// for the session's shape. Strength: the best such claim's confidence
+    /// value.
+    CraftedKnownTool,
+    /// The User-Agent names such a tool (sqlmap, Shodan). Strength 1: claimed
+    /// is always Weak because a User-Agent can lie, but no one lies to look
+    /// like a scanner.
+    ClaimedKnownTool,
+    /// A method says what the endpoint is doing is scanning (its `activity`
+    /// claim: the scanner method's stealth probe, port scan, exploit
+    /// attempt). Behaviour, not identity, so it is not a `client` claim and
+    /// leaves the OS alone. Strength: the best such claim's confidence value.
+    ScanActivity,
+    /// Fusion flagged the OS or client `inconsistent`: the stack and the
+    /// application side disagree.
+    OsClientMismatch,
+    /// The session is over and the initiator never sent a byte above TCP.
+    NoAppData,
+    /// The session is over and the initiator never completed the handshake:
+    /// a SYN, then a RST or nothing. Only judged when the source saw TCP
+    /// headers.
+    SessionAbandoned,
+}
+
+impl Signal {
+    fn name(self) -> &'static str {
+        match self {
+            Signal::FingerprintKnownScanner => "fingerprint-known-scanner",
+            Signal::CraftedKnownTool => "crafted-known-tool",
+            Signal::ClaimedKnownTool => "claimed-known-tool",
+            Signal::ScanActivity => "scan-activity",
+            Signal::OsClientMismatch => "os-client-mismatch",
+            Signal::NoAppData => "no-app-data",
+            Signal::SessionAbandoned => "session-abandoned",
+        }
+    }
+}
+
+/// The manifest's `weights`, one per [`Signal`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+struct SignalWeights {
+    fingerprint_known_scanner: f64,
+    crafted_known_tool: f64,
+    claimed_known_tool: f64,
+    scan_activity: f64,
+    os_client_mismatch: f64,
+    no_app_data: f64,
+    session_abandoned: f64,
+}
+
+impl Default for SignalWeights {
+    fn default() -> Self {
+        SignalWeights {
+            fingerprint_known_scanner: 0.6,
+            crafted_known_tool: 0.6,
+            claimed_known_tool: 0.7,
+            scan_activity: 0.7,
+            os_client_mismatch: 0.3,
+            no_app_data: 0.2,
+            session_abandoned: 0.2,
+        }
+    }
+}
+
+impl SignalWeights {
+    fn of(&self, signal: Signal) -> f64 {
+        match signal {
+            Signal::FingerprintKnownScanner => self.fingerprint_known_scanner,
+            Signal::CraftedKnownTool => self.crafted_known_tool,
+            Signal::ClaimedKnownTool => self.claimed_known_tool,
+            Signal::ScanActivity => self.scan_activity,
+            Signal::OsClientMismatch => self.os_client_mismatch,
+            Signal::NoAppData => self.no_app_data,
+            Signal::SessionAbandoned => self.session_abandoned,
+        }
+    }
+}
+
 /// One topic's answer: the family (or the candidates, when undecided), what
 /// is below it, and a disagreement flag.
 #[derive(Debug, Default, PartialEq)]
@@ -241,6 +337,14 @@ pub struct Fusion {
     /// Score at or above which the endpoint is called a scanner. Lives in the
     /// manifest so the threshold can be swept without recompiling.
     threshold: f64,
+    /// Score at or above which a scanner verdict is Strong.
+    strong_at: f64,
+    /// Client categories that count as a scanner for the verdict.
+    verdict_categories: Vec<String>,
+    /// Methods whose client claims come from a packet's craft, not its SYN
+    /// fingerprint: they count as `crafted-known-tool`.
+    craft_methods: Vec<String>,
+    weights: SignalWeights,
     families: Table,
     categories: Table,
     method_weights: HashMap<String, f64>,
@@ -270,6 +374,10 @@ impl Fusion {
             .collect();
         Fusion {
             threshold: manifest.param("threshold", 0.7),
+            strong_at: manifest.param("strong-at", 1.2),
+            verdict_categories: manifest.param("verdict-categories", vec!["scanner".to_string()]),
+            craft_methods: manifest.param("craft-methods", vec!["scanner".to_string()]),
+            weights: manifest.param("weights", SignalWeights::default()),
             families: Table::from_param(&manifest, "families", Some("family-synonyms")),
             categories: Table::from_param(&manifest, "categories", None),
             method_weights: manifest.param("method-weights", HashMap::new()),
@@ -485,9 +593,9 @@ impl Fusion {
     }
 
     /// The fused evidence for this pass: per topic, the answer and its flag.
-    fn fuse(&self, ctx: &Context<'_>) -> Vec<Evidence> {
-        let mut claims = self.claims(ctx.evidence);
-        let subject = ctx.session.initiator;
+    /// Discounts `claims`' OS scores in place when the client is a scanner;
+    /// their client claims are left as they were.
+    fn fuse(&self, subject: Endpoint, claims: &mut [Claim]) -> Vec<Evidence> {
         let mut evidence = Vec::new();
         let mut emit = |topic: Topic, answer: &Answer, below_key: &str| {
             if let Some((value, confidence)) = &answer.top {
@@ -520,6 +628,89 @@ impl Fusion {
         emit(Topic::Os, &os, "versions");
         evidence
     }
+
+    /// The signals that fired on this pass, each with its strength.
+    fn signals(&self, ctx: &Context<'_>, claims: &[Claim], fused: &[Evidence]) -> Vec<(Signal, f64)> {
+        let mut fired = Vec::new();
+        let names_a_scanner = |c: &&Claim| c.topic == Topic::Client && self.verdict_categories.contains(&c.top);
+        let best = |craft: bool| {
+            claims
+                .iter()
+                .filter(names_a_scanner)
+                .filter(|c| c.method != "claimed" && self.craft_methods.contains(&c.method) == craft)
+                .map(|c| self.confidence.of(c.confidence))
+                .fold(0.0_f64, f64::max)
+        };
+        let fingerprint = best(false);
+        if fingerprint > 0.0 {
+            fired.push((Signal::FingerprintKnownScanner, fingerprint));
+        }
+        let crafted = best(true);
+        if crafted > 0.0 {
+            fired.push((Signal::CraftedKnownTool, crafted));
+        }
+        if claims.iter().filter(names_a_scanner).any(|c| c.method == "claimed") {
+            fired.push((Signal::ClaimedKnownTool, 1.0));
+        }
+        let activity = ctx
+            .evidence
+            .iter()
+            .filter(|e| e.key == "activity" && e.kind == FieldKind::Classification && e.method != self.name())
+            .map(|e| self.confidence.of(e.confidence))
+            .fold(0.0_f64, f64::max);
+        if activity > 0.0 {
+            fired.push((Signal::ScanActivity, activity));
+        }
+        if fused.iter().any(|e| e.key == "os-inconsistent" || e.key == "client-inconsistent") {
+            fired.push((Signal::OsClientMismatch, 1.0));
+        }
+
+        // The session's shape is only known once it is over.
+        if ctx.is_final {
+            let session = ctx.session;
+            // A source with no payloads (a honeypot log) can still say it saw
+            // a ClientHello or app data.
+            let spoke = session.from_initiator().any(|o| {
+                !o.payload.is_empty() || matches!(o.stage_hint, Some(Stage::TlsClientHello | Stage::AppData))
+            });
+            if !spoke {
+                fired.push((Signal::NoAppData, 1.0));
+            }
+            // A RST+ACK answering the SYN-ACK is not a completed handshake.
+            let headers: Vec<&TcpHeader> =
+                session.from_initiator().filter_map(|o| o.tcp.as_ref().map(|t| &t.header)).collect();
+            let completed = headers.iter().any(|h| h.has(TcpHeader::ACK) && !h.has(TcpHeader::RST));
+            if !headers.is_empty() && !completed && !spoke {
+                fired.push((Signal::SessionAbandoned, 1.0));
+            }
+        }
+        fired
+    }
+
+    /// The verdict, its score and the signals behind it, as evidence.
+    fn verdict(&self, ctx: &Context<'_>, claims: &[Claim], fused: &[Evidence]) -> Vec<Evidence> {
+        let fired = self.signals(ctx, claims, fused);
+        // A fold from 0.0, not `sum()`: an empty f64 sum is -0.0.
+        let score = fired.iter().fold(0.0, |acc, (s, strength)| acc + self.weights.of(*s) * strength);
+        let verdict = (score >= self.threshold).then(|| {
+            let confidence = if score >= self.strong_at { Confidence::Strong } else { Confidence::Likely };
+            (Verdict::Scanner, confidence)
+        });
+
+        let subject = ctx.session.initiator;
+        let mut evidence = Vec::new();
+        if let Some((verdict, confidence)) = verdict {
+            evidence.push(Evidence::new(self.name(), subject, "verdict", verdict.as_str(), confidence));
+        }
+        if !fired.is_empty() || verdict.is_some() {
+            evidence.push(Evidence::new(self.name(), subject, "scanner-score", format!("{score:.2}"), Confidence::Weak));
+        }
+        if !fired.is_empty() {
+            let names: Vec<&str> = fired.iter().map(|(s, _)| s.name()).collect();
+            evidence.push(Evidence::new(self.name(), subject, "scanner-signals", names.join(", "), Confidence::Weak));
+        }
+        evidence
+    }
 }
 
 impl Method for Fusion {
@@ -528,32 +719,18 @@ impl Method for Fusion {
     }
 
     fn extract(&self, ctx: &Context<'_>) -> Result<Outcome> {
-        if ctx.evidence.is_empty() {
+        // Mid-session with nothing to merge, there is nothing to say yet; at
+        // its end the session's shape alone can still decide a verdict.
+        if ctx.evidence.is_empty() && !ctx.is_final {
             return Ok(Outcome::NoMatch);
         }
-        let mut evidence = self.fuse(ctx);
-
-        // TODO: the scanner verdict's scoring. Signals worth weighing, roughly
-        // in order of how much they distinguish a scanner from a browser:
-        //   - a ja4 hash on the known-scanner list
-        //   - a User-Agent claiming to be a scanning tool
-        //   - an OS/stack fingerprint inconsistent with the claimed client
-        //     (`os-inconsistent` above)
-        //   - session shape: connect-then-abandon, no app data, very short life
-        //   - across sessions: many destinations from one source (needs state
-        //     the ProfileStore holds, not this session — decide where that lives)
-        // Until then the score is 0 and no verdict is emitted: "unknown" on
-        // every endpoint would say nothing.
-        let score = 0.0_f64;
-        if score >= self.threshold {
-            evidence.push(Evidence::new(
-                self.name(),
-                ctx.session.initiator,
-                "verdict",
-                format!("{:?}", Verdict::Scanner).to_lowercase(),
-                Confidence::Weak,
-            ));
-        }
+        let mut claims = self.claims(ctx.evidence);
+        let mut evidence = self.fuse(ctx.session.initiator, &mut claims);
+        // TODO: a signal across sessions (one source, many destinations)
+        // needs state beyond this session; the ProfileStore is keyed per
+        // endpoint (address and port), so it cannot hold it either.
+        let verdict = self.verdict(ctx, &claims, &evidence);
+        evidence.extend(verdict);
 
         if evidence.is_empty() {
             return Ok(Outcome::NoMatch);

@@ -13,11 +13,29 @@ Stores classification and attribute information about endpoints, keyed by the en
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Verdict {
+    /// Nothing decided. Also the answer for traffic that looks ordinary:
+    /// what a passive view collects is never enough to call an endpoint
+    /// harmless, so there is no "benign".
     #[default]
     Unknown,
-    Benign,
     /// Automated scanner classification.
     Scanner,
+}
+
+impl Verdict {
+    /// The value a method emits under the `verdict` key.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Verdict::Unknown => "unknown",
+            Verdict::Scanner => "scanner",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Verdict::Unknown, Verdict::Scanner]
+            .into_iter()
+            .find(|v| v.as_str() == value)
+    }
 }
 
 /// Everything currently believed about one endpoint.
@@ -58,6 +76,9 @@ impl ProfileStore {
     /// Fold one claim in, under its method's own name for the key. Within one
     /// method a stronger claim is kept over a weaker one; equal confidence
     /// overwrites (a streaming re-run refining its own provisional answer).
+    ///
+    /// A `verdict` classification also sets the profile's verdict, under the
+    /// same rule: a weaker verdict does not replace a stronger one.
     pub fn record(&mut self, evidence: Evidence) {
         let profile = self.profiles.entry(evidence.subject).or_default();
         let key = attribute_key(&evidence.method, &evidence.key);
@@ -67,6 +88,11 @@ impl ProfileStore {
             .get(&key)
             .is_some_and(|existing| existing.confidence > evidence.confidence);
         if !keep_existing {
+            if evidence.key == "verdict" && evidence.kind == FieldKind::Classification {
+                if let Some(verdict) = Verdict::parse(&evidence.value) {
+                    profile.verdict = verdict;
+                }
+            }
             profile.attributes.insert(
                 key,
                 Attribute {
@@ -131,5 +157,17 @@ mod tests {
 
         store.record(claim("f0p", "os", "Linux 3.11", Confidence::Strong));
         assert_eq!(store.get(&subject()).unwrap().attributes["f0p.os"].value, "Linux 3.11");
+    }
+
+    #[test]
+    fn a_verdict_claim_sets_the_verdict_and_a_weaker_one_does_not_undo_it() {
+        let mut store = ProfileStore::new();
+        store.record(claim("fusion", "os", "linux", Confidence::Strong));
+        assert_eq!(store.get(&subject()).unwrap().verdict, Verdict::Unknown);
+
+        store.record(claim("fusion", "verdict", "scanner", Confidence::Likely));
+        assert_eq!(store.get(&subject()).unwrap().verdict, Verdict::Scanner);
+        store.record(claim("fusion", "verdict", "unknown", Confidence::Weak));
+        assert_eq!(store.get(&subject()).unwrap().verdict, Verdict::Scanner);
     }
 }

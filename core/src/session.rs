@@ -4,8 +4,9 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
+use crate::activity::SourceActivity;
 use crate::evidence::Evidence;
-use crate::observation::{Direction, Endpoint, Observation, Transport};
+use crate::observation::{Direction, Endpoint, Observation, TcpHeader, Transport};
 
 /// How far a session has progressed.
 ///
@@ -93,6 +94,12 @@ pub struct Session {
     /// on. Bookkeeping for the registry, not session data: not serialized.
     #[serde(skip)]
     pub completed: Arc<CompletedMethods>,
+    /// What the initiator's address was doing across all its sessions when
+    /// this snapshot was handed to the methods. Set by whoever hands it over,
+    /// from a tracker that sees every session (`pf_dispatch::SourceTracker`);
+    /// `None` when nothing tracks sources (a unit test, a one-session replay).
+    #[serde(default)]
+    pub source_activity: Option<SourceActivity>,
 }
 
 /// The evidence of each method that returned
@@ -140,6 +147,7 @@ impl Session {
             stage,
             observations: vec![Arc::new(observation)],
             completed: Arc::default(),
+            source_activity: None,
         }
     }
 
@@ -175,9 +183,44 @@ impl Session {
         }
     }
 
+    /// The other end: whoever the initiator opened the session to.
+    pub fn responder(&self) -> Endpoint {
+        if self.key.low == self.initiator {
+            self.key.high
+        } else {
+            self.key.low
+        }
+    }
+
     /// Observations sent by the initiator — usually all a method cares about.
     pub fn from_initiator(&self) -> impl Iterator<Item = &Observation> {
         self.observations().filter(|o| o.source == self.initiator)
+    }
+
+    /// Whether the initiator completed the TCP handshake: `Some(true)` once
+    /// it sent an ACK that was not a RST, `Some(false)` when its TCP headers
+    /// were seen and none was (a SYN, then a RST or silence: a SYN scan's
+    /// probe, or a stealth probe that never had a handshake), `None` when no
+    /// TCP headers were (UDP, a honeypot log). A RST+ACK answering the
+    /// SYN-ACK is not a completed handshake. An all-zero header is one the
+    /// source never filled in, and is not counted as seen.
+    pub fn initiator_completed_handshake(&self) -> Option<bool> {
+        let mut headers = self
+            .from_initiator()
+            .filter_map(|o| o.tcp.as_ref().map(|t| &t.header))
+            .filter(|h| **h != TcpHeader::default())
+            .peekable();
+        headers.peek()?;
+        Some(headers.any(|h| h.has(TcpHeader::ACK) && !h.has(TcpHeader::RST)))
+    }
+
+    /// Whether the initiator sent anything above the transport: a payload,
+    /// or, from a source with no payloads (a honeypot log), its word that it
+    /// saw a ClientHello or application data.
+    pub fn initiator_spoke(&self) -> bool {
+        self.from_initiator().any(|o| {
+            !o.payload.is_empty() || matches!(o.stage_hint, Some(Stage::TlsClientHello | Stage::AppData))
+        })
     }
 
     pub fn is_idle_at(&self, now: SystemTime, timeout: Duration) -> bool {

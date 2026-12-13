@@ -1,3 +1,4 @@
+use crate::activity::SourceActivity;
 use crate::evidence::Evidence;
 use crate::manifest::MethodManifest;
 use crate::observation::Observation;
@@ -50,6 +51,12 @@ impl<'a> Context<'a> {
         self.session
             .observations()
             .filter(move |o| both || o.source == initiator)
+    }
+
+    /// What the initiator's address was doing across sessions when this
+    /// snapshot was taken, if anything tracks sources in this run.
+    pub fn source_activity(&self) -> Option<&SourceActivity> {
+        self.session.source_activity.as_ref()
     }
 
     /// Every value a given method claimed for a key.

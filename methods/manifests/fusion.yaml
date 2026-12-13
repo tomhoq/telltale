@@ -43,7 +43,15 @@ output:
       kind: flag
       description: Transport and application layer name different client categories.
     - name: verdict
-      description: scanner, once the verdict's scoring exists (not yet; never emitted until then).
+      description: >
+        scanner when the scanner score reaches threshold (Strong from strong-at). Nothing below it:
+        the endpoint stays unknown. Never benign: no signal is not evidence the endpoint is harmless.
+    - name: scanner-score
+      kind: score
+      description: Sum of the weights of the signals that fired, each times its strength (0-1).
+    - name: scanner-signals
+      kind: flag
+      description: The signals behind the score, by their names under `weights`.
 
 params:
   # --- merging (specs, Phase 5, "Fusion design") ---
@@ -55,6 +63,7 @@ params:
     ja4: 1.0
     tcpcluster: 1.0   # recent, built from labelled traffic
     f0p: 0.6          # p0f.fp dates from 2012
+    hassh: 0.6        # most labels are the SSH banners seen with each hash: claims, not verified
     claimed: 0.3      # self-reported User-Agent: anyone can set it
   # Below the family (versions, products). A method not listed uses its weight above.
   version-weights:
@@ -105,19 +114,46 @@ params:
     scanner: [scanner, zmap, masscan, nmap, zgrab, nuclei, nikto, sqlmap, wpscan, dirbuster, gobuster, burp suite, owasp zap, wappalyzer]
     crawler: [crawler, shodan, censysinspect, censys, internetmeasurement, expanse, baiduspider]
     malware: [malware, cobalt strike, icedid, darkgate, lumma, sliver]
-    library: [library, curl, wget, python requests, python urllib, python, go http client, golang, java, apache httpclient, axios, node fetch, okhttp, libwww perl]
+    # The SSH names (libssh to go, openssh to dropbear) are hassh's labels.
+    library: [library, curl, wget, python requests, python urllib, python, go http client, golang, java, apache httpclient, axios, node fetch, okhttp, libwww perl,
+              libssh, paramiko, asyncssh, jsch, russh, sshj, phpseclib, flowssh, renci.sshnet.sshclient, ssh2js, go]
     browser: [browser, chrome, chromium, firefox, safari, edge, samsung internet, opera, msie]
-    application: [application, anydesk, telegram, softether, ngrok]
+    application: [application, anydesk, telegram, softether, ngrok, openssh, putty, winscp, motty, bitvise, dropbear]
     malformed: [malformed, no user agent, bare mozilla]
 
-  # --- scanner verdict (placeholder: its scoring is a TODO in fusion.rs) ---
+  # --- scanner verdict ---
 
-  # Score at or above which the endpoint is called a scanner.
+  # Score at or above which the endpoint is called a scanner, and at or above
+  # which that verdict is Strong.
   threshold: 0.7
+  strong-at: 1.2
+  # Client categories (above) that count as a scanning tool for the verdict.
+  verdict-categories: [scanner, crawler]
+  # Methods whose client claims come from a packet's craft (IP ID, sequence
+  # number), not its SYN fingerprint: they count as crafted-known-tool.
+  craft-methods: [scanner]
   # Per-signal weights. This block is the knob to sweep when tuning.
   weights:
-    ja4-known-scanner: 0.6
-    claimed-known-tool: 0.5
+    # Any fingerprint (not the User-Agent) names a tool in verdict-categories,
+    # times its confidence value: ja4t's masscan, tcpcluster's scanner.
+    fingerprint-known-scanner: 0.6
+    # The packet's craft names one (the scanner method: masscan's IP ID
+    # formula, ZMap's IP ID). Independent of the SYN fingerprint, so the two
+    # add up: agreeing, 1.2 at once (Strong); either alone waits for the
+    # session's shape, as above.
+    crafted-known-tool: 0.6
+    # The User-Agent names one (sqlmap, Shodan). Taken at face value: no one
+    # fakes a User-Agent to look like a scanner. Enough alone.
+    claimed-known-tool: 0.7
+    # A method's `activity` claim (the scanner method: a stealth probe, a port
+    # scan, an exploit attempt), times its confidence value. Strong is enough
+    # alone; Likely (0.42) needs the session's shape or a mismatch with it.
+    scan-activity: 0.7
+    # os-inconsistent or client-inconsistent above.
     os-client-mismatch: 0.3
+    # Session over; the initiator sent no TLS, HTTP or other payload.
     no-app-data: 0.2
+    # Session over; the initiator never completed the handshake (SYN, then RST
+    # or silence). Judged only when TCP headers were seen. A SYN scan fires
+    # both this and no-app-data: 0.4, not enough without a fingerprint.
     session-abandoned: 0.2

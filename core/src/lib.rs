@@ -6,6 +6,7 @@
 //! all depend on this crate and not on each other, a new capture source or a new
 //! method is an additive change.
 
+pub mod activity;
 pub mod error;
 pub mod evidence;
 pub mod manifest;
@@ -14,6 +15,7 @@ pub mod observation;
 pub mod profile;
 pub mod session;
 
+pub use activity::SourceActivity;
 pub use error::{Error, Result};
 pub use evidence::{Confidence, Evidence, FieldKind};
 pub use manifest::{DatabaseSpec, Invocation, MethodManifest, OutputSchema, Trigger};
