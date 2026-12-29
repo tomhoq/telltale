@@ -340,6 +340,249 @@ fn zmap_s_bsd_style_probe_is_named_by_its_clock() {
     assert_eq!(said["client"], ("zmap".into(), Strong));
 }
 
+/// The MSS a clamping network lowers (Azure, to 1440) does not hide ZMap's
+/// probe; a higher one is not ZMap's.
+#[test]
+fn zmap_is_named_through_an_mss_clamp() {
+    let probe = |mss| {
+        run(&session_of(vec![segment(6066, TcpHeader::SYN, b"", |t| {
+            windows_layout(t);
+            t.ttl = 51;
+            t.mss = Some(mss);
+        })]))
+    };
+    assert_eq!(probe(1440)["client"], ("zmap".into(), Likely));
+    assert_eq!(probe(8960)["client"], ("scanner".into(), Likely));
+}
+
+/// ZMap's Linux-style probe with the send time packed in its timestamp: a
+/// SYN of MAWI 2026, sent 0.08 s before it was captured.
+#[test]
+fn a_modified_zmap_is_named_by_the_send_time_it_packs() {
+    let probe = |own: u32| {
+        let syn = segment(8807, TcpHeader::SYN, b"", move |t| {
+            t.window = 65535;
+            t.ttl = 55;
+            t.header.timestamps = Some((own, 0));
+        });
+        run(&session_of(vec![at(syn, 1_789_966_800)]))
+    };
+    let said = probe(0xd007_de3b);
+    assert_eq!(said["client"], ("zmap".into(), Likely));
+    assert!(value(&said, "crafted").unwrap().contains("modified zmap"), "{said:?}");
+    // Another second, and a low part that is no microsecond count.
+    assert!(probe(0x4007_de3b).is_empty());
+    assert!(probe(0xd0ff_ffff).is_empty());
+}
+
+/// The low byte of the clock wraps every 256 seconds.
+#[test]
+fn a_packed_send_time_may_straddle_the_wrap() {
+    let syn = segment(8807, TcpHeader::SYN, b"", |t| {
+        t.window = 65535;
+        t.header.timestamps = Some((0xff0f_0000, 0));
+    });
+    let said = run(&session_of(vec![at(syn, 0x6ab0_b800)]));
+    assert_eq!(said["client"], ("zmap".into(), Likely));
+}
+
+/// masscan with `--tcp-wscale` and `--tcp-tsecho`: named by its formula on
+/// options no OS sends, but not on an OS's own.
+#[test]
+fn masscan_with_options_is_named_by_its_ip_id_formula() {
+    let probe = |order: Vec<TcpOptionKind>| {
+        run(&session_of(vec![segment(3389, TcpHeader::SYN, b"", |t| {
+            t.ttl = 119;
+            t.window_scale = Some(8);
+            t.option_order = order;
+            t.quirks.insert(TcpQuirk::Df);
+            t.header.ip_id = Some(((u32::from(SERVER_ADDR) ^ 3389 ^ t.header.seq) & 0xffff) as u16);
+        })]))
+    };
+    use TcpOptionKind::{Mss, Nop, SackPermitted, Timestamp, WindowScale};
+    let said = probe(vec![Mss, Nop, WindowScale, Timestamp, Nop, Nop]);
+    assert_eq!(said["client"], ("masscan".into(), Likely));
+    let windows = probe(vec![Mss, Nop, WindowScale, Nop, Nop, SackPermitted]);
+    assert!(windows.is_empty(), "{windows:?}");
+}
+
+/// SinFP3's probe, from its source: window 5840, timestamp `DEAD`.
+fn sinfp3(t: &mut TcpFeatures) {
+    t.window = 5840;
+    t.window_scale = Some(1);
+    t.ttl = 54;
+    t.quirks.insert(TcpQuirk::Df);
+    t.option_order = vec![
+        TcpOptionKind::Mss,
+        TcpOptionKind::Timestamp,
+        TcpOptionKind::WindowScale,
+        TcpOptionKind::SackPermitted,
+        TcpOptionKind::Eol,
+    ];
+    t.header.timestamps = Some((0x4445_4144, 0));
+}
+
+/// Upstream's sequence number is random; ONYPHE's is the ports' product
+/// less one, here past 32 bits' sign (61000 * 50075 - 1).
+#[test]
+fn sinfp3_is_named_by_its_timestamp() {
+    let upstream = run(&session_of(vec![segment(22, TcpHeader::SYN, b"", sinfp3)]));
+    assert_eq!(upstream["client"], ("sinfp".into(), Strong));
+    assert_eq!(value(&upstream, "crafted"), Some("timestamp \"DEAD\" (sinfp3)"));
+    let onyphe = run(&session_of(vec![segment(50075, TcpHeader::SYN, b"", |t| {
+        sinfp3(t);
+        t.header.seq = 61000 * 50075 - 1;
+    })]));
+    assert_eq!(onyphe["client"], ("sinfp".into(), Strong));
+    assert_eq!(
+        value(&onyphe, "crafted"),
+        Some("timestamp \"DEAD\" (sinfp3), seq = sport * dport - 1 (onyphe)")
+    );
+}
+
+/// Censys: Linux's layout and TTL, its own window and scale, no DF, and a
+/// Unix time months old for a timestamp.
+#[test]
+fn censys_is_named_by_its_stale_clock() {
+    let probe = |own: u32, df: bool, then: &[u8]| {
+        let mut sent = vec![segment(1963, TcpHeader::SYN, b"", |t| {
+            t.window = 42340;
+            t.window_scale = Some(10);
+            t.ttl = 55;
+            t.header.timestamps = Some((own, 0));
+            if df {
+                t.quirks.insert(TcpQuirk::Df);
+            }
+        })];
+        sent.extend(then.iter().map(|flags| segment(1963, *flags, b"", |t| t.ttl = 55)));
+        run(&session_of(sent.into_iter().map(|o| at(o, 1_789_966_800)).collect()))
+    };
+    let said = probe(1_774_149_712, false, &[]);
+    assert_eq!(said["client"], ("censys".into(), Strong));
+    // A Linux host with a large receive buffer: DF, or a clock of its own,
+    // or a handshake it completes.
+    assert!(probe(1_774_149_712, true, &[]).is_empty());
+    assert!(probe(3_209_603_805, false, &[]).is_empty());
+    assert!(probe(1_774_149_712, false, &[TcpHeader::ACK]).is_empty());
+}
+
+/// MSS alone from `port`, received at `ttl`, no DF.
+fn mss_alone(port: u16, ttl: u8, window: u16) -> Observation {
+    let mut syn = segment(8443, TcpHeader::SYN, b"", |t| {
+        bare(t);
+        t.ttl = ttl;
+        t.window = window;
+        t.mss = Some(1460);
+        t.option_order = vec![TcpOptionKind::Mss];
+    });
+    syn.source.port = port;
+    syn
+}
+
+#[test]
+fn driftnet_is_named_by_its_window_and_ports() {
+    let said = run(&session_of(vec![mss_alone(44895, 239, 14600)]));
+    assert_eq!(said["client"], ("driftnet".into(), Likely));
+    for other in [mss_alone(1200, 239, 14600), mss_alone(44895, 239, 14601), mss_alone(44895, 50, 14600)] {
+        let said = run(&session_of(vec![other]));
+        assert!(!said.contains_key("client"), "{said:?}");
+    }
+}
+
+/// Shodan: a listed source port at TTL 128 without DF, on either option set.
+/// A RST shows a stateless scanner, not whose: still Likely.
+#[test]
+fn shodan_is_named_by_its_source_port() {
+    let said = run(&session_of(vec![mss_alone(29011, 118, 56879)]));
+    assert_eq!(said["client"], ("shodan".into(), Likely));
+
+    let linux_style = |port: u16, df: bool| {
+        let mut syn = segment(443, TcpHeader::SYN, b"", |t| {
+            t.window = 53828;
+            t.ttl = 114;
+            if df {
+                t.quirks.insert(TcpQuirk::Df);
+            }
+        });
+        syn.source.port = port;
+        let mut reset = segment(443, TcpHeader::RST, b"", |t| t.ttl = 114);
+        reset.source.port = port;
+        run(&session_of(vec![syn, reset]))
+    };
+    assert_eq!(linux_style(20012, false)["client"], ("shodan".into(), Likely));
+    // Another port, or DF: only Linux's layout at a TTL it never sends.
+    assert_eq!(linux_style(20013, false)["client"], ("scanner".into(), Likely));
+    assert_eq!(linux_style(20012, true)["client"], ("scanner".into(), Likely));
+    // An IoT device sends the same MSS-only SYN from an ephemeral port.
+    assert!(run(&session_of(vec![mss_alone(50123, 118, 5840)])).is_empty());
+}
+
+#[test]
+fn a_malformed_shodan_port_list_is_refused() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("manifests");
+    let mut manifest =
+        MethodManifest::from_yaml(&std::fs::read_to_string(dir.join("scanner.yaml")).unwrap()).unwrap();
+    manifest.params.insert("shodan-ports".into(), serde_yaml::from_str("[20012, 70000]").unwrap());
+    assert!(build(manifest.clone(), &dir).is_err());
+    manifest.params.remove("shodan-ports");
+    assert!(build(manifest, &dir).is_ok());
+}
+
+/// The tools no one has named: crafted, and no more is said.
+#[test]
+fn unnamed_tools_are_told_by_their_arithmetic() {
+    // IP ID = source port (61000) - 1024.
+    let port_id = |ip_id: u16| {
+        run(&session_of(vec![segment(9443, TcpHeader::SYN, b"", |t| {
+            windows_layout(t);
+            t.window = 61690;
+            t.ttl = 116;
+            t.quirks.insert(TcpQuirk::Df);
+            t.header.ip_id = Some(ip_id);
+        })]))
+    };
+    assert_eq!(port_id(59976)["client"], ("scanner".into(), Strong));
+    assert!(port_id(59977).is_empty());
+
+    // Sequence number = destination ^ port, IP ID its low half. On an
+    // anonymised trace only the second shows.
+    let xor = |seq: u32| {
+        run(&session_of(vec![segment(1190, TcpHeader::SYN, b"", |t| {
+            t.window = 65535;
+            t.window_scale = Some(13);
+            t.timestamp = false;
+            t.header.timestamps = None;
+            t.quirks.insert(TcpQuirk::Df);
+            t.option_order = vec![
+                TcpOptionKind::Mss,
+                TcpOptionKind::SackPermitted,
+                TcpOptionKind::Nop,
+                TcpOptionKind::WindowScale,
+                TcpOptionKind::Eol,
+            ];
+            t.header.seq = seq;
+            t.header.ip_id = Some(seq as u16);
+        })]))
+    };
+    let seq = u32::from(SERVER_ADDR) ^ 1190;
+    assert_eq!(xor(seq)["client"], ("scanner".into(), Strong));
+    assert_eq!(value(&xor(seq), "crafted"), Some("seq = dst ^ port"));
+    assert_eq!(xor(0x1234_5678)["client"], ("scanner".into(), Likely));
+
+    // Linux's IP header on a raw TCP socket.
+    let raw = |df: bool| {
+        let mut syn = mss_alone(51778, 51, 1024);
+        let tcp = syn.tcp.as_mut().unwrap();
+        tcp.header.ip_id = Some(0);
+        if df {
+            tcp.quirks.insert(TcpQuirk::Df);
+        }
+        run(&session_of(vec![syn]))
+    };
+    assert_eq!(raw(true)["client"], ("scanner".into(), Likely));
+    assert!(raw(false).is_empty());
+}
+
 #[test]
 fn an_os_layout_at_its_own_ttl_says_nothing() {
     let said = run(&session_of(vec![segment(445, TcpHeader::SYN, b"", |t| {

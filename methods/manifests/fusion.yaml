@@ -84,7 +84,9 @@ params:
   # (its crafted SYN, the User-Agent it chose) is multiplied by
   # scanner-discount (0 drops them) before the OS is decided. The
   # inconsistent flag is decided before that, so a scanner's fake browser
-  # User-Agent is still flagged.
+  # User-Agent is still flagged. The same goes for any of verdict-categories
+  # that a craft-methods claim names (Censys' own crafted SYN), but not for
+  # one only its User-Agent names: that connection is the host's own.
   scanner-category: scanner
   scanner-discount: 0.0
 
@@ -111,8 +113,8 @@ params:
   family-synonyms:
     macos: [os x, mac os, osx, mac, iphone, ipad]
   categories:
-    scanner: [scanner, zmap, masscan, nmap, zgrab, nuclei, nikto, sqlmap, wpscan, dirbuster, gobuster, burp suite, owasp zap, wappalyzer]
-    crawler: [crawler, shodan, censysinspect, censys, internetmeasurement, expanse, baiduspider]
+    scanner: [scanner, zmap, masscan, nmap, sinfp, zgrab, nuclei, nikto, sqlmap, wpscan, dirbuster, gobuster, burp suite, owasp zap, wappalyzer]
+    crawler: [crawler, shodan, censysinspect, censys, internetmeasurement, driftnet, expanse, baiduspider]
     malware: [malware, cobalt strike, icedid, darkgate, lumma, sliver]
     # The SSH names (libssh to go, openssh to dropbear) are hassh's labels.
     library: [library, curl, wget, python requests, python urllib, python, go http client, golang, java, apache httpclient, axios, node fetch, okhttp, libwww perl,

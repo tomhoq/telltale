@@ -617,7 +617,16 @@ impl Fusion {
         // User-Agent chosen, so no OS claim describes a host. The OS is
         // decided without them; the flag stays as decided with them, so a
         // scanner faking a browser's User-Agent is still `os-inconsistent`.
-        if client.top.as_ref().is_some_and(|(top, _)| *top == self.scanner_category) {
+        // The same when the packet's craft names a crawler's own scanner.
+        let crafted_by = |top: &str| {
+            claims.iter().any(|c| {
+                c.topic == Topic::Client
+                    && c.top == top
+                    && self.verdict_categories.contains(&c.top)
+                    && self.craft_methods.contains(&c.method)
+            })
+        };
+        if client.top.as_ref().is_some_and(|(top, _)| *top == self.scanner_category || crafted_by(top)) {
             for c in claims.iter_mut().filter(|c| c.topic == Topic::Os) {
                 c.score *= self.scanner_discount;
                 c.version_score *= self.scanner_discount;

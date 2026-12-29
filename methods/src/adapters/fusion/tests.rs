@@ -170,6 +170,21 @@ fn a_scanner_discounts_the_transport_os() {
     assert!(!fused.contains_key("os"), "the SYN is the tool's: {fused:?}");
 }
 
+/// A crawler's own crafted SYN is no OS's either; one that only its
+/// User-Agent names is on a real host's stack, whose OS stands.
+#[test]
+fn a_crawler_named_by_its_craft_discounts_the_transport_os() {
+    let stack = || claim("f0p", "os", "Linux 2.2.x-3.x", Likely);
+    for operator in ["censys", "shodan", "driftnet"] {
+        let fused = fuse(&[claim("scanner", "client", operator, Strong), stack()]);
+        assert_eq!(value(&fused, "client"), Some("crawler"), "{operator}");
+        assert_eq!(value(&fused, "products"), Some(operator));
+        assert!(!fused.contains_key("os"), "{operator}: {fused:?}");
+    }
+    let claimed = fuse(&[claim("claimed", "client", "Shodan", Weak), stack()]);
+    assert_eq!(value(&claimed, "os"), Some("linux"));
+}
+
 /// tcpcluster's version set agrees with ja4t's single version on the
 /// version they share.
 #[test]

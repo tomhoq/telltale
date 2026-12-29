@@ -24,6 +24,7 @@ captures.
 | `scanner_compare.py` | one capture with the scanner method against without: verdict moves, tools named, activities, OS answers withheld, sweeping sources |
 | `scanner_vs_ja4.py` | per capture, sessions and source addresses the scanner method and the JA4 methods each detect as scanners, their overlap, and where they name different tools |
 | `scanner_calibrate.py` | straight from a capture (dpkt, no Telltale): how many SYNs carry each tool's tell (ZMap's IP ID, masscan's IP ID formula, Mirai's sequence number, Nmap's OS-probe timestamp, no options, TTL 255), and invalid flag combinations |
+| `syn_signatures.py` | straight from a capture (no Telltale, no dpkt): sessions and sources per scanner signature (Shodan, Censys, Driftnet, SinFP3, ZMap variants, the unnamed tools), and whether Mirai's and masscan's address arithmetic agrees across sources on an anonymised trace |
 | `run-deployment.sh` | [deployment-2026-12.md](../deployment-2026-12.md): Telltale on the honeypot hour (JSON profiles) and on the merged web-server captures (`os_stats`); the server and office addresses come from environment variables |
 | `deployment_stats.py` | the deployment tables: per honeypot endpoint (verdict, which method gives an OS) and per web-server session (known address against every other client) |
 | `merge_pcaps.py` | concatenates the hourly web-server captures, dropping the tail of a capture cut off mid-packet |
@@ -45,6 +46,7 @@ bash run-scanner-eval.sh            # writes D:\Documents\telltale-stats\scanner
 python scanner_compare.py with.tsv without.tsv [top]
 python scanner_vs_ja4.py <fusion.yaml> name=with.tsv ...
 python scanner_calibrate.py <capture> [--src IP] [--http]
+python syn_signatures.py <capture.pcap> [<capture.pcap> ...]
 python extract_hosts.py <in> <out.pcap> <host> [<host> ...]
 ```
 

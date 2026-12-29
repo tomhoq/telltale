@@ -30,14 +30,25 @@
 //!   and the DF bit are. `--probe-args=smallest-probes` (MSS alone) is left
 //!   out: window 65535 and MSS 1460 alone are no tell. Named only while the
 //!   client has not completed the handshake (see `mod.rs`): ZMap never
-//!   does, and its host's kernel resets the server's SYN-ACK.
+//!   does, and its host's kernel resets the server's SYN-ACK. The MSS may
+//!   arrive below 1460: a network that clamps it (Azure, to 1440) only ever
+//!   lowers it. MAWI 2026 has 2,101 such probes; the honeypot and the web
+//!   server 303, from 268 sources of which 119 are stretchoid.com's.
+//! - **A modified ZMap**: the `linux` set with TSval = (Unix seconds << 24) |
+//!   microseconds, the send time. All 5,421 MAWI 2026 SYNs of ZMap's Linux
+//!   shape decode to the capture's clock (median 79 ms behind, never more
+//!   than 0.32 s off); 16 more on the web server, all from DigitalOcean.
 //! - **masscan**: IP ID = (destination address ^ destination port ^ sequence
 //!   number), low 16 bits (masscan's `templ-pkt.c`). 259 honeypot SYNs, all
 //!   with initial TTL 255, window 1024 or 1025 and no options or MSS alone.
 //!   Those with an MSS option ja4db labels `Nmap` (`1024_2_1460_00`).
 //!   Strong only with TTL 255: by chance one SYN in 65,536 matches, and one
 //!   of CIC-IDS2017's 78,932 Nmap SYNs (TTL 37-59) did. Needs the real
-//!   destination address: on an anonymised trace (MAWI) it fails.
+//!   destination address: on an anonymised trace (MAWI) it fails. Its
+//!   options can be set (`--tcp-wscale`, `--tcp-tsecho`), so the formula is
+//!   also read on MSS, NOP, WS, TS, NOP, NOP, which no OS sends: 2,686 SYNs
+//!   to port 3389 on MAWI 2026, where it holds on 99.7% of the 1,104 whose
+//!   destination's low bits other masscan SYNs give away.
 //! - **Mirai**: sequence number = destination address (Antonakakis et al.,
 //!   "Understanding the Mirai Botnet", USENIX Security 2017). 8 honeypot
 //!   SYNs. By chance one SYN in 2^32 would match. Needs the real destination
@@ -45,6 +56,39 @@
 //! - **Nmap OS detection**: its probes' timestamp option sends TSval
 //!   0xFFFFFFFF (Nmap's `osscan2.cc`). Not in the evaluation captures: CIC-IDS2017's
 //!   port scans did not run `-O`.
+//! - **SinFP3** (ONYPHE's OS fingerprinting tool): window 5840 and the option
+//!   bytes of its `SinFP3.xs`, whose timestamp is the ASCII `DEAD`. Upstream
+//!   its sequence number is random (48 SYNs on MAWI 2017); ONYPHE's own
+//!   scanner sends source port * destination port - 1, on all 4,556 SYNs of
+//!   MAWI 2026 and all 14 of the honeypot and web server, where 6 of the 7
+//!   sources resolve to probe.onyphe.net and the other to no name.
+//! - **Censys**: Linux's layout with window 42340, scale 10 and no DF, and a
+//!   timestamp that is the Unix time some months back, the same in every
+//!   probe of a host (13 values over MAWI 2026's 15,847). On the honeypot and
+//!   web server, all 30 sources resolve to censys-scanner.com, and those
+//!   hosts sent nothing else.
+//! - **Driftnet** (internet-measurement.com): window 14600, MSS 1460 alone,
+//!   no DF, TTL 255, source port 32768-60000. All 24 honeypot and web
+//!   server sources are its; 4,658 SYNs from one /24 on MAWI 2026. Likely
+//!   only: 397 unrelated sources of MAWI 2017 sent the same from any source
+//!   port, about half of them in that range.
+//! - **Shodan**: MSS alone, or Linux's layout with scale 7, at TTL 128 with
+//!   no DF, a random window, and one of a short list of source ports
+//!   (manifest `shodan-ports`). The list is the 99 ports that three or more
+//!   sources of MAWI 2026 share on such SYNs (31,950, nearly all on them).
+//!   Of the 12 such SYNs from hosts that resolve to shodan.io, September to
+//!   December 2026, 9 use one of the 99, where chance gives one in 650; the
+//!   other three's ports were added. Likely: two labeled IoT devices
+//!   send MSS alone at 128 without DF too, and 4 of their 2,216 SYNs hit the
+//!   list (none is named: see the handshake condition in `mod.rs`).
+//! - **Tools without a name**, told by arithmetic no OS does. IP ID = source
+//!   port - 1024, with window 61690 and Windows' options at TTL 64 (18,083
+//!   SYNs on MAWI 2026; 18 on the honeypot and web server, all from Alibaba
+//!   Cloud). Sequence number = destination address ^ port, its low half
+//!   repeated as the IP ID, with MSS, SOK, NOP, WS 13 (691 on MAWI 2026,
+//!   where only the repetition can be read, and one on the honeypot). Window
+//!   1024 and MSS alone with DF and IP ID 0, the IP header Linux writes for
+//!   a raw TCP socket (5,324 on MAWI 2026; Nmap and masscan set neither).
 //! - **A SYN with no options**: every OS stack sends at least an MSS. 30% of
 //!   MAWI 2026's SYNs, none from a host that completed a handshake.
 //! - **An OS's option layout at a TTL that OS never sends** (manifest
@@ -82,6 +126,22 @@ const ZMAP_MSS: u16 = 1460;
 /// the capture's clock: a day, for a scanner whose clock is off.
 const ZMAP_CLOCK_SLACK_SECS: u64 = 86_400;
 
+/// The timestamp of every SinFP3 probe with options: `DEAD` in ASCII.
+const SINFP3_TIMESTAMP: u32 = u32::from_be_bytes(*b"DEAD");
+const SINFP3_WINDOW: u16 = 5840;
+
+const CENSYS_WINDOW: u16 = 42340;
+const CENSYS_SCALE: u8 = 10;
+/// How old the Unix time in a Censys probe's timestamp may be. The oldest
+/// seen was six months.
+const CENSYS_CLOCK_AGE_SECS: u64 = 2 * 365 * 86_400;
+
+const DRIFTNET_WINDOW: u16 = 14600;
+const DRIFTNET_PORTS: std::ops::RangeInclusive<u16> = 32768..=60000;
+
+/// Window of the unnamed tool whose IP ID is its source port less 1024.
+const PORT_ID_WINDOW: u16 = 61690;
+
 /// TCP Fast Open option: the one legitimate reason for data on a SYN.
 const TCP_FAST_OPEN: u8 = 34;
 
@@ -98,9 +158,31 @@ pub(super) struct Craft {
     /// caller to claim, since whether the client completed the handshake
     /// decides it and the SYN alone cannot tell.
     pub layout_mismatch: bool,
-    /// The SYN is ZMap 4.1+'s probe: what to add to `crafted`, and how sure
-    /// the SYN alone makes it. Left to the caller like `layout_mismatch`.
-    pub zmap_probe: Option<(String, Confidence)>,
+    /// The SYN is a stateless scanner's probe. Left to the caller like
+    /// `layout_mismatch`.
+    pub probe: Option<Probe>,
+}
+
+/// A SYN shaped like one tool's probe, by a tool that never completes a
+/// handshake: a client that does is a real stack that happens to match.
+#[derive(Debug)]
+pub(super) struct Probe {
+    /// The tool, or `scanner` when it has no known name.
+    pub tool: &'static str,
+    /// What to add to `crafted`.
+    pub artefact: String,
+    /// How sure the SYN alone makes it.
+    pub confidence: Confidence,
+}
+
+impl Probe {
+    fn new(tool: &'static str, artefact: impl Into<String>, confidence: Confidence) -> Self {
+        Self {
+            tool,
+            artefact: artefact.into(),
+            confidence,
+        }
+    }
 }
 
 impl Craft {
@@ -162,6 +244,17 @@ impl LayoutTtl {
     }
 }
 
+/// The manifest's `shodan-ports`; empty, the check off, when it has none.
+pub(super) fn shodan_ports(manifest: &MethodManifest) -> Result<Vec<u16>> {
+    let Some(value) = manifest.params.get("shodan-ports") else {
+        return Ok(Vec::new());
+    };
+    serde_yaml::from_value(value.clone()).map_err(|e| Error::Manifest {
+        path: manifest.name.clone(),
+        reason: format!("shodan-ports: {e}"),
+    })
+}
+
 /// Option names as the manifest writes them (ja4t's and the thesis's
 /// abbreviations).
 fn option_kind(name: &str) -> Option<TcpOptionKind> {
@@ -184,6 +277,14 @@ fn without_eol(order: &[TcpOptionKind]) -> &[TcpOptionKind] {
     }
 }
 
+/// As [`without_eol`], for a SYN padded with several EOLs.
+fn without_padding(mut order: &[TcpOptionKind]) -> &[TcpOptionKind] {
+    while let [rest @ .., TcpOptionKind::Eol] = order {
+        order = rest;
+    }
+    order
+}
+
 /// The initial TTL a received one was most likely sent at: the next of 64,
 /// 128 and 255 at or above it (TTL only falls on the way; 32 counts as 64).
 fn initial_ttl(received: u8) -> u8 {
@@ -195,7 +296,9 @@ fn initial_ttl(received: u8) -> u8 {
 }
 
 /// The craft of the client's first SYN; `layouts` is the `layout-ttl` list.
-pub(super) fn syn(syn: &Observation, layouts: &[LayoutTtl]) -> Craft {
+pub(super) fn syn(syn: &Observation, layouts: &[LayoutTtl], shodan_ports: &[u16]) -> Craft {
+    use TcpOptionKind::{Mss, Nop, SackPermitted as Sok, Timestamp as Ts, WindowScale as Ws};
+
     let mut craft = Craft::default();
     let Some(tcp) = syn.tcp.as_ref() else {
         return craft;
@@ -206,7 +309,8 @@ pub(super) fn syn(syn: &Observation, layouts: &[LayoutTtl]) -> Craft {
         IpAddr::V6(_) => None,
     };
     let bare = tcp.option_order.is_empty();
-    let raw_shaped = bare || tcp.option_order == [TcpOptionKind::Mss];
+    let raw_shaped = bare || tcp.option_order == [Mss];
+    let unpadded = without_padding(&tcp.option_order);
     // Received above 128: sent at 255. Raw-socket tools use it; so do
     // Solaris and some network gear, so it names no one on its own.
     let ttl_255 = tcp.ttl > 128;
@@ -231,14 +335,16 @@ pub(super) fn syn(syn: &Observation, layouts: &[LayoutTtl]) -> Craft {
     }
 
     if let IpAddr::V4(_) = syn.source.addr {
-        craft.zmap_probe = zmap_probe(syn, tcp, initial_ttl(tcp.ttl));
+        let initial = initial_ttl(tcp.ttl);
+        craft.probe = zmap_probe(syn, tcp, initial).or_else(|| other_probe(syn, tcp, initial, shodan_ports));
     }
 
     if raw_shaped && header.ip_id == Some(ZMAP_IP_ID) {
         craft.artefacts.push(format!("ip-id {ZMAP_IP_ID} (zmap)"));
         craft.name("zmap", if ttl_255 { Confidence::Strong } else { Confidence::Likely });
     }
-    if let (true, Some(dst), Some(ip_id)) = (raw_shaped, destination, header.ip_id) {
+    let masscan_shaped = raw_shaped || tcp.option_order == [Mss, Nop, Ws, Ts, Nop, Nop];
+    if let (true, Some(dst), Some(ip_id)) = (masscan_shaped, destination, header.ip_id) {
         let expected = (dst ^ u32::from(syn.destination.port) ^ header.seq) & 0xFFFF;
         if ip_id != ZMAP_IP_ID && expected == u32::from(ip_id) {
             craft.artefacts.push("ip-id = dst ^ port ^ seq (masscan)".into());
@@ -251,6 +357,27 @@ pub(super) fn syn(syn: &Observation, layouts: &[LayoutTtl]) -> Craft {
     if destination == Some(header.seq) {
         craft.artefacts.push("seq = destination address (mirai)".into());
         craft.name("mirai scanner", Confidence::Strong);
+    }
+    if let (Some(dst), Some(ip_id)) = (destination, header.ip_id) {
+        if header.seq == dst ^ u32::from(syn.destination.port) {
+            craft.artefacts.push("seq = dst ^ port".into());
+            craft.name("scanner", Confidence::Strong);
+        } else if unpadded == [Mss, Sok, Nop, Ws] && header.seq & 0xFFFF == u32::from(ip_id) {
+            // The same tool on an anonymised trace.
+            craft.artefacts.push("ip-id = low half of seq".into());
+            craft.name("scanner", Confidence::Likely);
+        }
+    }
+    if tcp.window == SINFP3_WINDOW
+        && unpadded == [Mss, Ts, Ws, Sok]
+        && header.timestamps.is_some_and(|(own, _)| own == SINFP3_TIMESTAMP)
+    {
+        craft.artefacts.push("timestamp \"DEAD\" (sinfp3)".into());
+        let product = u32::from(syn.source.port).wrapping_mul(u32::from(syn.destination.port));
+        if header.seq == product.wrapping_sub(1) {
+            craft.artefacts.push("seq = sport * dport - 1 (onyphe)".into());
+        }
+        craft.name("sinfp", Confidence::Strong);
     }
     if header.timestamps.is_some_and(|(own, _)| own == u32::MAX) {
         craft.artefacts.push("timestamp 0xffffffff (nmap os detection)".into());
@@ -272,21 +399,27 @@ pub(super) fn syn(syn: &Observation, layouts: &[LayoutTtl]) -> Craft {
 /// values. The Windows set at Windows' own initial TTL is left alone, since
 /// Windows Server 2025 sends the same options and a middlebox may clear DF;
 /// the Linux and BSD sets need their clock.
-fn zmap_probe(syn: &Observation, tcp: &TcpFeatures, initial: u8) -> Option<(String, Confidence)> {
-    use TcpOptionKind::{Eol, Mss, Nop, SackPermitted as Sok, Timestamp as Ts, WindowScale as Ws};
+fn zmap_probe(syn: &Observation, tcp: &TcpFeatures, initial: u8) -> Option<Probe> {
+    use TcpOptionKind::{Mss, Nop, SackPermitted as Sok, Timestamp as Ts, WindowScale as Ws};
 
-    if tcp.window != ZMAP_WINDOW || tcp.mss != Some(ZMAP_MSS) || tcp.df() || tcp.header.ack != 0 {
+    // A network on the way may lower the MSS, never raise it.
+    let mss = tcp.mss.is_some_and(|mss| mss <= ZMAP_MSS);
+    if tcp.window != ZMAP_WINDOW || !mss || tcp.df() || tcp.header.ack != 0 {
         return None;
     }
-    let mut order = tcp.option_order.as_slice();
-    while let [rest @ .., Eol] = order {
-        order = rest;
-    }
+    let order = without_padding(&tcp.option_order);
     let clock = || {
-        let (own, echoed) = tcp.header.timestamps?;
-        let now = syn.at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-        (echoed == 0 && now.abs_diff(u64::from(own)) <= ZMAP_CLOCK_SLACK_SECS).then_some(())
+        let own = first_timestamp(tcp)?;
+        (unix_secs(syn)?.abs_diff(u64::from(own)) <= ZMAP_CLOCK_SLACK_SECS).then_some(())
     };
+    let linux = matches!(order, [Mss, Sok, Ts, Nop, Ws]) && tcp.window_scale == Some(7);
+    if linux && first_timestamp(tcp).zip(unix_secs(syn)).is_some_and(|(own, now)| packs_send_time(own, now)) {
+        return Some(Probe::new(
+            "zmap",
+            "timestamp = unix seconds << 24 | microseconds (modified zmap linux-style probe)",
+            Confidence::Likely,
+        ));
+    }
     let set = match (order, tcp.window_scale) {
         ([Mss, Nop, Ws, Nop, Nop, Sok], Some(8)) if initial != 128 => "windows",
         ([Mss, Sok, Ts, Nop, Ws], Some(7)) => clock().map(|()| "linux")?,
@@ -300,7 +433,73 @@ fn zmap_probe(syn: &Observation, tcp: &TcpFeatures, initial: u8) -> Option<(Stri
     // The Windows set rests on the TTL and DF, which a box on the way could
     // also explain; the clock on its own is one SYN in 25,000.
     let confidence = if set == "windows" { Confidence::Likely } else { Confidence::Strong };
-    Some((artefact, confidence))
+    Some(Probe::new("zmap", artefact, confidence))
+}
+
+/// The other stateless scanners' probes (see the module notes).
+fn other_probe(syn: &Observation, tcp: &TcpFeatures, initial: u8, shodan_ports: &[u16]) -> Option<Probe> {
+    use TcpOptionKind::{Mss, Nop, SackPermitted as Sok, Timestamp as Ts, WindowScale as Ws};
+
+    if tcp.header.ack != 0 {
+        return None;
+    }
+    let port = syn.source.port;
+    let full_mss = tcp.mss == Some(1460);
+    match without_padding(&tcp.option_order) {
+        [Mss, Sok, Ts, Nop, Ws]
+            if !tcp.df() && tcp.window == CENSYS_WINDOW && tcp.window_scale == Some(CENSYS_SCALE) =>
+        {
+            let (own, now) = (u64::from(first_timestamp(tcp)?), unix_secs(syn)?);
+            let past = own <= now + ZMAP_CLOCK_SLACK_SECS && now.saturating_sub(own) <= CENSYS_CLOCK_AGE_SECS;
+            past.then(|| {
+                let artefact = "window 42340, no df, timestamp = a past unix time (censys)";
+                Probe::new("censys", artefact, Confidence::Strong)
+            })
+        }
+        [Mss] if !tcp.df() && initial == 255 && full_mss && tcp.window == DRIFTNET_WINDOW => {
+            let artefact = "window 14600, mss alone, no df (driftnet)";
+            DRIFTNET_PORTS.contains(&port).then(|| Probe::new("driftnet", artefact, Confidence::Likely))
+        }
+        [Mss] | [Mss, Sok, Ts, Nop, Ws]
+            if !tcp.df()
+                && initial == 128
+                && full_mss
+                && matches!(tcp.window_scale, None | Some(7))
+                && shodan_ports.contains(&port) =>
+        {
+            let artefact = format!("source port {port}, no df at initial ttl 128 (shodan)");
+            Some(Probe::new("shodan", artefact, Confidence::Likely))
+        }
+        [Mss] if tcp.df() && initial == 64 && tcp.window == 1024 && tcp.header.ip_id == Some(0) => {
+            let artefact = "window 1024, mss alone, ip-id 0 with df (raw tcp socket)";
+            Some(Probe::new("scanner", artefact, Confidence::Likely))
+        }
+        [Mss, Nop, Ws, Nop, Nop, Sok]
+            if tcp.window == PORT_ID_WINDOW && port > 1024 && tcp.header.ip_id == Some(port - 1024) =>
+        {
+            let artefact = "window 61690, ip-id = source port - 1024";
+            Some(Probe::new("scanner", artefact, Confidence::Strong))
+        }
+        _ => None,
+    }
+}
+
+/// The SYN's own timestamp when it echoes none, as a first packet does.
+fn first_timestamp(tcp: &TcpFeatures) -> Option<u32> {
+    let (own, echoed) = tcp.header.timestamps?;
+    (echoed == 0).then_some(own)
+}
+
+fn unix_secs(packet: &Observation) -> Option<u64> {
+    Some(packet.at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs())
+}
+
+/// The modified ZMap's timestamp: the low byte of the Unix second it was
+/// sent at (two either way, for the trip and the clocks), then microseconds.
+fn packs_send_time(own: u32, now: u64) -> bool {
+    let second = (own >> 24) as u8;
+    let apart = second.wrapping_sub(now as u8);
+    own & 0x00FF_FFFF < 1_000_000 && apart.min(apart.wrapping_neg()) <= 2
 }
 
 /// A first segment no TCP state allows, which only a stealth scan sends:

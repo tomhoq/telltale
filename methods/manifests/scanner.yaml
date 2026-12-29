@@ -3,8 +3,8 @@ description: >
   Scanner detection from what the fingerprint databases do not read. Names
   the tool from header fields it crafts (ZMap's IP ID, or since ZMap 4.1 its
   probe's window, missing DF and copied OS options, masscan's IP ID formula,
-  Mirai's sequence number, Nmap's OS-probe timestamp, a SYN with no
-  options). Names what the endpoint is doing from stealth-scan flags, the
+  Mirai's sequence number, Nmap's OS-probe timestamp, SinFP3's, the probes
+  of Censys, Shodan and Driftnet, a SYN with no options). Names what the endpoint is doing from stealth-scan flags, the
   probes its first bytes carry (recon and exploit paths, Nmap's service
   probes, bot commands), and what its address did across sessions (port
   scans, host sweeps).
@@ -29,7 +29,8 @@ output:
   fields:
     - name: client
       description: >
-        The tool whose crafted packets these are (zmap, masscan, nmap, mirai scanner), or
+        The tool whose crafted packets these are (zmap, masscan, nmap, sinfp, mirai scanner),
+        or whose scanner it is when only its operator is known (censys, shodan, driftnet), or
         scanner when the packets are crafted and no tool is known. Only from the packets'
         craft, never from behaviour: a scanner using the OS's own stack keeps its OS in fusion.
     - name: activity
@@ -91,3 +92,24 @@ params:
     - {family: linux, ttl: 64, layout: [mss, sok, ts, nop, ws]}               # 23 hosts
     - {family: linux, ttl: 64, layout: [mss, nop, nop, sok, nop, ws]}         # 2 hosts (timestamps off)
     - {family: macos, ttl: 64, layout: [mss, nop, ws, nop, nop, ts, sok]}     # 6 hosts
+
+  # --- craft: Shodan's source ports ---
+
+  # Shodan's probes have no fixed field but a source port from a short list.
+  # Read only on a SYN shaped like them (TTL 128 without DF, MSS alone or
+  # Linux's layout). These are the ports three or more sources of MAWI
+  # 2026-09-21 share on such SYNs, plus three more that hosts of
+  # census.shodan.io used on the web server by December 2026. Refresh them
+  # from a newer capture; remove the list to turn the check off.
+  shodan-ports: [
+    1245, 1434, 1702, 1729, 3082, 4006, 6400, 6707, 7349, 7605, 7900, 8323,
+    8363, 9111, 10864, 10943, 11063, 11187, 11747, 11748, 12420, 13443, 14166,
+    14401, 14861, 14898, 15188, 15433, 16592, 16655, 16698, 16741, 16847,
+    17268, 17340, 17422, 17525, 18242, 18438, 18639, 18866, 19330, 20012,
+    20041, 20131, 20217, 20270, 20624, 20740, 20784, 21491, 22367, 22648,
+    22840, 23183, 23320, 23680, 24185, 24263, 24520, 24858, 24864, 24880,
+    25223, 25653, 26200, 26304, 26312, 26366, 26391, 26494, 26977, 27153,
+    27448, 27689, 27723, 27962, 28063, 28109, 28129, 28450, 28693, 29011,
+    29439, 29570, 29582, 29816, 29921, 30267, 30321, 30336, 30378, 30802,
+    30878, 30909, 30991, 31231, 31236, 31383, 31430, 31667, 31674,
+  ]

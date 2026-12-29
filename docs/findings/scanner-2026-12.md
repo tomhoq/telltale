@@ -180,6 +180,57 @@ Sessions without the flag come out identical. MAWI 2026 also has 1,919 Linux-lay
 p0f.fp lists Solaris 10 with Windows' layout at 64 (window 34 x MSS, scale 0). No such SYN
 is in either MAWI slice, but one failing a handshake would be a false flag.
 
+## Signatures from the unnamed scanners (added 2026-12-29)
+
+On MAWI 2026, 137,391 of the 700,895 sessions with a scanner verdict had no tool named.
+Fusion gave 50,711 of them no OS and the rest an OS that was mostly the tool's template
+(Censys and Shodan copy Linux's option layout). Grouped by SYN header, a few signatures
+cover most of them. Each was traced to a tool through its source code, or through the
+reverse DNS of the honeypot and web-server addresses that send the same SYN. MAWI's own
+addresses are anonymised, so none could be looked up.
+
+| signature | tool | claim | MAWI 2026 sessions (sources) | evidence |
+|---|---|---|---|---|
+| TTL 128 without DF, MSS alone or Linux's layout, source port from a list of 102 | Shodan | Likely | 31,673 (51) | 99 ports are the ones 3 or more MAWI sources share; 9 of the 12 such SYNs from shodan.io hosts use one (chance: 1 in 650), and the other 3 SYNs' ports were added |
+| window 61690, Windows' layout at TTL 64, IP ID = source port - 1024 | unknown, from Alibaba Cloud | `scanner`, Strong | 18,083 (2,616) | formula exact; 18 of 18 real addresses are Alibaba's; no public code found |
+| window 42340, scale 10, no DF, timestamp a Unix time months old | Censys | Strong | 15,847 (207) | 30 of 30 real addresses resolve to censys-scanner.com |
+| ZMap's Linux probe, timestamp = seconds << 24 \| microseconds | modified ZMap | Likely | 5,421 (173) | all decode to the capture's clock, within 0.32 s |
+| window 1024, MSS alone, DF, IP ID 0 | unknown, raw TCP socket | `scanner`, Likely | 5,324 (251) | no handshake completed |
+| window 14600, MSS 1460 alone, no DF, TTL 255, source port 32768-60000 | Driftnet (internet-measurement.com) | Likely | 4,658 (252) | 24 of 24 real addresses |
+| window 5840, timestamp `DEAD` | SinFP3, run by ONYPHE | Strong | 4,556 (576) | option bytes are in `SinFP3.xs`; sequence number = sport * dport - 1 is ONYPHE's; 6 of 7 real addresses are theirs, 1 has no name |
+| ZMap's Windows probe, MSS below 1460 | ZMap behind an MSS clamp | Likely | 2,101 (378) | every other field is ZMap's; 119 of 268 real addresses are stretchoid.com's |
+| sequence number = dst ^ port, its low half as IP ID, scale 13 | unknown | `scanner`, Strong (Likely if anonymised) | 691 (5) | exact on the honeypot's one |
+| MSS, NOP, WS, TS, NOP, NOP with masscan's IP ID formula | masscan with options | Likely | 25 of 2,661 (6) | needs the real address; readable for 1,104 of them through other SYNs, and holds on 99.7% |
+
+A probe is named only while the client has not completed the handshake. Censys, Shodan
+and Driftnet are crawlers in `verdict-categories`, whose OS fusion used to keep; it now
+drops the OS when the craft itself names the client, not when only a User-Agent does.
+
+Before and after, sessions paired by connection. Every change comes from a new signature:
+
+| | sessions | scanner verdict | no tool named | OS answers withheld |
+|---|---|---|---|---|
+| honeypot | 679 | 519 -> 555 | 112 -> 103 | 33 |
+| web server | 27,823 | 4,881 -> 4,951 | 1,735 -> 1,408 | 58 |
+| CIC Friday extract | 253,708 | 159,016 -> 159,016 | 80,423 -> 80,423 | 0 |
+| MAWI 2017 | 103,311 | 81,954 -> 82,170 | 38,169 -> 38,128 | 209 |
+| MAWI 2026 | 750,480 | 700,895 -> 706,789 | 137,391 -> 79,010 | 62,822 |
+
+No false positive on the labelled captures: over 56 of them (lab VMs, CIC Monday, UNSW
+daily and IoT, IoT-23; 2,256,512 sessions) every claim of the scanner method is the same
+before and after. Four SYNs of a SmartThings hub fit Shodan's signature by chance, but none
+is named.
+
+- **Mirai is there too.** 21,645 of the unnamed sessions on MAWI 2026 are option-less SYNs
+  to ports 23 and 2323. Mirai writes the destination address into the sequence number, so
+  every bot probing one host sends the same number: true on 715 of the 748 hosts that two
+  or more sources probed. The existing rule names them wherever the addresses are real.
+- **Still unnamed.** Besides those and the unknown tools above, what is left is mostly
+  single operators: 10,067 SYNs to port 5351 (4 sources), 2,994 with window 1300 (2),
+  2,028 to Minecraft's port (1, close to matscan but not its MSS or IP ID). Another
+  6,486 from 37 sources, retransmitted about 3.6 times each to 210 hosts, look more like
+  a flood than a scan.
+
 ## False positives found and fixed during this evaluation
 
 1. **The honeypot swept its own clients.** A telnet session idle past the 30 s timeout
@@ -221,6 +272,9 @@ is in either MAWI slice, but one failing a handshake would be a false flag.
   of traffic. In 2017 the no-option, random-window SYNs come from 12,263 sources, a median
   of one session each in the slice, so 87% are judged below 25 hosts. Over the whole
   15-minute trace, the sources behind 67% of them reach 25 destinations on one port.
+- **Service signatures age.** Shodan's rests on a port list and Driftnet's on a common
+  window. On MAWI 2017, 209 sessions from 188 sources match Driftnet's and are most
+  likely another tool, so both are only Likely. They are scans either way.
 - **Untested on data:** Nmap's OS probes and the stealth flag scans. Also `os_stats`
   analyses only SYN-started sessions, so a FIN or Xmas probe is never in these tables.
 - **Spec, Phase 5** puts scanner detection in "a separate aggregation layer ..., not
@@ -239,3 +293,8 @@ in `D:\Documents\telltale-stats\scanner-eval`. The calibration table is
 The layout-vs-TTL runs: `run.sh` in `D:\Documents\telltale-stats\layout-ttl-eval` (every
 capture with the shipped manifests and with `layout-ttl` removed), then `compare_layout.py`
 (`compare.txt`) and `fusion_shares.py` (`fusion_shares.txt`) there.
+
+The signature table is `syn_signatures.py` on each capture, which reads the pcap without
+Telltale (IPv4 only, so ONYPHE's 10 IPv6 sessions are missing from it). The before and after runs
+are `ba.py` (unlabelled captures) and `lab.sh` (labelled ones) in
+`D:\Documents\telltale-stats\scanner-signatures`.
