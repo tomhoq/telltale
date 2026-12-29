@@ -1,8 +1,9 @@
 name: scanner
 description: >
   Scanner detection from what the fingerprint databases do not read. Names
-  the tool from header fields it crafts (ZMap's IP ID, masscan's IP ID
-  formula, Mirai's sequence number, Nmap's OS-probe timestamp, a SYN with no
+  the tool from header fields it crafts (ZMap's IP ID, or since ZMap 4.1 its
+  probe's window, missing DF and copied OS options, masscan's IP ID formula,
+  Mirai's sequence number, Nmap's OS-probe timestamp, a SYN with no
   options). Names what the endpoint is doing from stealth-scan flags, the
   probes its first bytes carry (recon and exploit paths, Nmap's service
   probes, bot commands), and what its address did across sessions (port

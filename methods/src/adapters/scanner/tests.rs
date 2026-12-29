@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use pf_core::{
     Confidence, Context, Endpoint, MethodManifest, Observation, Outcome, Session, SourceActivity, TcpFeatures,
-    TcpHeader, TcpOptionKind, Transport,
+    TcpHeader, TcpOptionKind, TcpQuirk, Transport,
 };
 
 use super::*;
@@ -175,8 +175,9 @@ fn a_bare_syn_is_a_scanner_s() {
     assert_eq!(said["client"], ("scanner".into(), Likely));
 }
 
-/// Windows' option layout (MSS, NOP, WS, NOP, NOP, SOK), as the scanner of
-/// MAWI 2026 copies it: window 65535, scale 8, no timestamps.
+/// Windows' option layout (MSS, NOP, WS, NOP, NOP, SOK) with window 65535
+/// and scale 8: Windows Server 2025's SYN, and ZMap 4.1's default probe.
+/// No DF, as `segment` sets none.
 fn windows_layout(t: &mut TcpFeatures) {
     t.window = 65535;
     t.window_scale = Some(8);
@@ -192,15 +193,151 @@ fn windows_layout(t: &mut TcpFeatures) {
     ];
 }
 
-/// Windows sends at 128; received at 52 it left at 64.
+/// Windows sends at 128; received at 52 it left at 64. With DF set it is
+/// not ZMap's probe, so it names no tool.
 #[test]
 fn an_os_layout_at_a_ttl_that_os_never_sends_is_a_scanner_s() {
     let said = run(&session_of(vec![segment(445, TcpHeader::SYN, b"", |t| {
         windows_layout(t);
         t.ttl = 52;
+        t.quirks.insert(TcpQuirk::Df);
     })]));
     assert_eq!(said["client"], ("scanner".into(), Likely));
     assert_eq!(value(&said, "crafted"), Some("windows option layout at initial ttl 64"));
+}
+
+/// ZMap 4.1's default probe: Windows' options, window 65535, no DF, sent
+/// at 64. The SYN alone is Likely; the client's RST to the SYN-ACK, which
+/// its kernel sends, makes it Strong.
+#[test]
+fn zmap_s_windows_style_probe_is_named() {
+    let probe = |t: &mut TcpFeatures| {
+        windows_layout(t);
+        t.ttl = 50;
+        t.header.ip_id = Some(0x3c1a);
+    };
+    let alone = run(&session_of(vec![segment(8443, TcpHeader::SYN, b"", probe)]));
+    assert_eq!(alone["client"], ("zmap".into(), Likely));
+    assert_eq!(
+        value(&alone, "crafted"),
+        Some("windows option layout at initial ttl 64, window 65535, no df (zmap 4.1+ windows-style probe)")
+    );
+    let reset = run(&session_of(vec![
+        segment(8443, TcpHeader::SYN, b"", probe),
+        segment(8443, TcpHeader::RST, b"", |t| t.ttl = 50),
+    ]));
+    assert_eq!(reset["client"], ("zmap".into(), Strong));
+}
+
+/// `--probe-ttl 255`: no OS sends Windows' options at 255.
+#[test]
+fn zmap_s_windows_style_probe_at_255_is_named() {
+    let said = run(&session_of(vec![segment(23, TcpHeader::SYN, b"", |t| {
+        windows_layout(t);
+        t.ttl = 241;
+    })]));
+    assert_eq!(said["client"], ("zmap".into(), Likely));
+}
+
+/// Windows Server 2025 sends the same options, window and scale, with DF and
+/// at 128. Without DF at 128 a middlebox may have cleared it: no claim
+/// either.
+#[test]
+fn windows_server_2025_is_not_zmap() {
+    for df in [true, false] {
+        let said = run(&session_of(vec![segment(443, TcpHeader::SYN, b"", |t| {
+            windows_layout(t);
+            t.ttl = 117;
+            if df {
+                t.quirks.insert(TcpQuirk::Df);
+            }
+        })]));
+        assert!(said.is_empty(), "df {df}: {said:?}");
+    }
+}
+
+/// A client that completes the handshake is not ZMap, which never does.
+#[test]
+fn a_zmap_shaped_syn_that_completes_the_handshake_is_not_zmap() {
+    let said = run(&session_of(vec![
+        segment(443, TcpHeader::SYN, b"", |t| {
+            windows_layout(t);
+            t.ttl = 50;
+        }),
+        segment(443, TcpHeader::ACK, b"", |t| t.ttl = 50),
+    ]));
+    assert!(!said.contains_key("client"), "{said:?}");
+    assert_eq!(value(&said, "crafted"), Some("windows option layout at initial ttl 64"));
+}
+
+/// ZMap's probes are IPv4; over IPv6 there is no DF to miss, and Windows
+/// arrives at a hop limit of 64.
+#[test]
+fn a_zmap_shaped_syn_over_ipv6_is_not_zmap() {
+    let v6 = |a: u16| IpAddr::V6(std::net::Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, a));
+    let mut syn = segment(443, TcpHeader::SYN, b"", |t| {
+        windows_layout(t);
+        t.ttl = 64;
+    });
+    syn.source.addr = v6(1);
+    syn.destination.addr = v6(2);
+    assert!(run(&session_of(vec![syn])).is_empty());
+}
+
+/// A SYN captured at `secs` past the Unix epoch.
+fn at(mut syn: Observation, secs: u64) -> Observation {
+    syn.at = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+    syn
+}
+
+const CAPTURED: u64 = 1_790_000_000;
+
+/// `--probe-args=linux`: Linux's own layout and TTL, but window 65535, no
+/// DF, and the probe's Unix time as its timestamp.
+#[test]
+fn zmap_s_linux_style_probe_is_named_by_its_clock() {
+    let probe = |own: u32| {
+        at(
+            segment(80, TcpHeader::SYN, b"", move |t| {
+                t.window = 65535;
+                t.ttl = 49;
+                t.header.timestamps = Some((own, 0));
+            }),
+            CAPTURED,
+        )
+    };
+    let said = run(&session_of(vec![probe(CAPTURED as u32 - 3)]));
+    assert_eq!(said["client"], ("zmap".into(), Strong));
+    assert_eq!(value(&said, "crafted"), Some("timestamp = unix time (zmap 4.1+ linux-style probe)"));
+    // The same SYN with an ordinary timestamp: a Linux host behind a box
+    // that cleared DF.
+    assert!(run(&session_of(vec![probe(3_209_603_805)])).is_empty());
+}
+
+/// `--probe-args=bsd`: macOS' layout, padded with two EOLs.
+#[test]
+fn zmap_s_bsd_style_probe_is_named_by_its_clock() {
+    let said = run(&session_of(vec![at(
+        segment(443, TcpHeader::SYN, b"", |t| {
+            t.window = 65535;
+            t.window_scale = Some(6);
+            t.ttl = 55;
+            t.option_order = vec![
+                TcpOptionKind::Mss,
+                TcpOptionKind::Nop,
+                TcpOptionKind::WindowScale,
+                TcpOptionKind::Nop,
+                TcpOptionKind::Nop,
+                TcpOptionKind::Timestamp,
+                TcpOptionKind::SackPermitted,
+                TcpOptionKind::Eol,
+            ];
+            t.eol_padding = Some(1);
+            t.header.timestamps = Some((CAPTURED as u32 + 40, 0));
+        }),
+        CAPTURED,
+    )]));
+    assert_eq!(said["client"], ("zmap".into(), Strong));
 }
 
 #[test]

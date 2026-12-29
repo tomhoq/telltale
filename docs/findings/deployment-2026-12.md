@@ -75,6 +75,22 @@ address is known: an office whose machines run only macOS and Windows.
   snaplen truncates the User-Agents they rest on.
 - The slides had 1,650 other addresses; this run counts 1,651.
 
+Overlap of crafted packets, named tools and activity (added 2026-12-20, same script and
+data; what a policy that refuses all three would act on):
+
+| | office address | every other client |
+|---|---|---|
+| crafted or a tool named | 0 | 2,990 (36.4%) |
+| crafted, a tool named or activity | 7 | 3,610 (44.0%) |
+| of these, scanner verdict | 0 | 1,475 (all scanner verdicts) |
+| addresses with at least one such session | 1 | 847 of 1,651 (51.3%) |
+| all sessions of those addresses | 258 | 5,494 (66.9%) |
+| addresses with no other session | 0 | 511 |
+
+- Refusing per session removes 44% of the other clients' sessions and 7 of the office's
+  (its own Nmap run). Blocking an address after its first such session would also block
+  the office, through the same run.
+
 ## Runtime rerun
 
 Same build, `--timings`, 12 workers, i7-8700K; each capture read once before timing, three

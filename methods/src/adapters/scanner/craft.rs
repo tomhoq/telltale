@@ -3,11 +3,34 @@
 //!
 //! The tells, and where each comes from:
 //!
-//! - **ZMap**: IP ID 54321 in every probe (Durumeric, Wustrow, Halderman,
-//!   "ZMap", USENIX Security 2013; used to tell ZMap apart in Durumeric et
-//!   al., "An Internet-Wide View of Internet-Wide Scanning", 2014). Seen on
-//!   89 of the 693 honeypot SYNs and 93,762 of MAWI 2026's 800,725, every one
-//!   with initial TTL 255, window 65535, no options or MSS alone.
+//! - **ZMap before 4.1**: IP ID 54321 in every probe (Durumeric, Wustrow,
+//!   Halderman, "ZMap", USENIX Security 2013; used to tell ZMap apart in
+//!   Durumeric et al., "An Internet-Wide View of Internet-Wide Scanning",
+//!   2014). Seen on 89 of the 693 honeypot SYNs and 93,762 of MAWI 2026's
+//!   800,725, every one with initial TTL 255, window 65535, no options or
+//!   MSS alone.
+//! - **ZMap 4.1 and later**: the IP ID is random ("Prevent fingerprinting
+//!   ZMap by randomizing the IP ID", 4.1.0 release notes) and the SYN carries
+//!   the options of an OS, Windows' by default ("Windows offers a slightly
+//!   higher hitrate"). Every probe (`packet.c`, `module_tcp_synscan.c`) has
+//!   window 65535, MSS 1460, no Don't Fragment bit, acknowledgement number
+//!   0, and TTL 64 unless `--probe-ttl` says otherwise. The option sets:
+//!   `windows` (default) MSS, NOP, WS 8, NOP, NOP, SOK; `linux` MSS, SOK,
+//!   TS, NOP, WS 7; `bsd` MSS, NOP, WS 6, NOP, NOP, TS, SOK, EOL, EOL; the
+//!   timestamp is `time(NULL)`, the probe's Unix time in seconds, echoing 0.
+//!   The Windows set is Windows Server 2025's own SYN (3,488 of its lab
+//!   SYNs, window 65535 and scale 8 too), which sends DF and leaves at 128:
+//!   so it names ZMap only sent at 64 or 255 without DF. MAWI 2026 has
+//!   1,114,051 SYNs of that window, layout, MSS and scale, 95.6% of its
+//!   Windows-layout SYNs left at 64, and 94% of those received at 64 or
+//!   below carry no DF. The Linux and macOS-like sets name ZMap only by
+//!   their clock: no OS stack sends the Unix time as its timestamp (Linux
+//!   adds a random offset per connection), so a value within a day of the
+//!   capture is one SYN in 25,000 by chance. IPv4 only, as ZMap's probes
+//!   and the DF bit are. `--probe-args=smallest-probes` (MSS alone) is left
+//!   out: window 65535 and MSS 1460 alone are no tell. Named only while the
+//!   client has not completed the handshake (see `mod.rs`): ZMap never
+//!   does, and its host's kernel resets the server's SYN-ACK.
 //! - **masscan**: IP ID = (destination address ^ destination port ^ sequence
 //!   number), low 16 bits (masscan's `templ-pkt.c`). 259 honeypot SYNs, all
 //!   with initial TTL 255, window 1024 or 1025 and no options or MSS alone.
@@ -43,13 +66,21 @@
 
 use std::net::IpAddr;
 
-use pf_core::{Confidence, Error, MethodManifest, Observation, Result, TcpHeader, TcpOptionKind};
+use pf_core::{Confidence, Error, MethodManifest, Observation, Result, TcpFeatures, TcpHeader, TcpOptionKind};
 use serde::Deserialize;
 
 use super::Finding;
 
-/// IP ID ZMap puts in every probe.
+/// IP ID ZMap put in every probe before 4.1.
 const ZMAP_IP_ID: u16 = 54321;
+
+/// Window and MSS of every ZMap 4.1+ probe, whatever its option set.
+const ZMAP_WINDOW: u16 = 65535;
+const ZMAP_MSS: u16 = 1460;
+
+/// How far a ZMap probe's timestamp (its Unix time in seconds) may be from
+/// the capture's clock: a day, for a scanner whose clock is off.
+const ZMAP_CLOCK_SLACK_SECS: u64 = 86_400;
 
 /// TCP Fast Open option: the one legitimate reason for data on a SYN.
 const TCP_FAST_OPEN: u8 = 34;
@@ -67,6 +98,9 @@ pub(super) struct Craft {
     /// caller to claim, since whether the client completed the handshake
     /// decides it and the SYN alone cannot tell.
     pub layout_mismatch: bool,
+    /// The SYN is ZMap 4.1+'s probe: what to add to `crafted`, and how sure
+    /// the SYN alone makes it. Left to the caller like `layout_mismatch`.
+    pub zmap_probe: Option<(String, Confidence)>,
 }
 
 impl Craft {
@@ -196,6 +230,10 @@ pub(super) fn syn(syn: &Observation, layouts: &[LayoutTtl]) -> Craft {
         }
     }
 
+    if let IpAddr::V4(_) = syn.source.addr {
+        craft.zmap_probe = zmap_probe(syn, tcp, initial_ttl(tcp.ttl));
+    }
+
     if raw_shaped && header.ip_id == Some(ZMAP_IP_ID) {
         craft.artefacts.push(format!("ip-id {ZMAP_IP_ID} (zmap)"));
         craft.name("zmap", if ttl_255 { Confidence::Strong } else { Confidence::Likely });
@@ -227,6 +265,42 @@ pub(super) fn syn(syn: &Observation, layouts: &[LayoutTtl]) -> Craft {
         craft.name("scanner", Confidence::Likely);
     }
     craft
+}
+
+/// ZMap 4.1+'s probe (see the module notes): its window, MSS, missing DF
+/// and acknowledgement number, and one of its option sets with its own
+/// values. The Windows set at Windows' own initial TTL is left alone, since
+/// Windows Server 2025 sends the same options and a middlebox may clear DF;
+/// the Linux and BSD sets need their clock.
+fn zmap_probe(syn: &Observation, tcp: &TcpFeatures, initial: u8) -> Option<(String, Confidence)> {
+    use TcpOptionKind::{Eol, Mss, Nop, SackPermitted as Sok, Timestamp as Ts, WindowScale as Ws};
+
+    if tcp.window != ZMAP_WINDOW || tcp.mss != Some(ZMAP_MSS) || tcp.df() || tcp.header.ack != 0 {
+        return None;
+    }
+    let mut order = tcp.option_order.as_slice();
+    while let [rest @ .., Eol] = order {
+        order = rest;
+    }
+    let clock = || {
+        let (own, echoed) = tcp.header.timestamps?;
+        let now = syn.at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        (echoed == 0 && now.abs_diff(u64::from(own)) <= ZMAP_CLOCK_SLACK_SECS).then_some(())
+    };
+    let set = match (order, tcp.window_scale) {
+        ([Mss, Nop, Ws, Nop, Nop, Sok], Some(8)) if initial != 128 => "windows",
+        ([Mss, Sok, Ts, Nop, Ws], Some(7)) => clock().map(|()| "linux")?,
+        ([Mss, Nop, Ws, Nop, Nop, Ts, Sok], Some(6)) => clock().map(|()| "bsd")?,
+        _ => return None,
+    };
+    let artefact = match set {
+        "windows" => "window 65535, no df (zmap 4.1+ windows-style probe)".to_string(),
+        _ => format!("timestamp = unix time (zmap 4.1+ {set}-style probe)"),
+    };
+    // The Windows set rests on the TTL and DF, which a box on the way could
+    // also explain; the clock on its own is one SYN in 25,000.
+    let confidence = if set == "windows" { Confidence::Likely } else { Confidence::Strong };
+    Some((artefact, confidence))
 }
 
 /// A first segment no TCP state allows, which only a stealth scan sends:

@@ -91,6 +91,23 @@ def webserver(path, known, servers):
         print(f"  activity (scanner)            {pct(activity, n)}")
         print(f"  version given (fusion)        {pct(version, n)}")
         print(f"  OS inconsistent (fusion)      {inconsistent}")
+        # The three outputs overlap; their union is what a policy acting on all three would refuse.
+        is_crafted = lambda s: "crafted" in s["ev"].get("scanner", {})  # noqa: E731
+        is_tool = lambda s: (s["ev"].get("scanner", {}).get("client", ("scanner",))[0] != "scanner"  # noqa: E731
+                             or "client" in s["ev"].get("ja4t", {}))
+        is_activity = lambda s: "activity" in s["ev"].get("scanner", {})  # noqa: E731
+        is_scanner = lambda s: s["ev"].get("fusion", {}).get("verdict", ("",))[0] == "scanner"  # noqa: E731
+        client_ev = [s for s in L if is_crafted(s) or is_tool(s)]
+        any_ev = [s for s in L if is_crafted(s) or is_tool(s) or is_activity(s)]
+        flagged = {s["c"] for s in any_ev}
+        addrs = {s["c"] for s in L}
+        print(f"  crafted or tool               {pct(len(client_ev), n)}")
+        print(f"  crafted, tool or activity     {pct(len(any_ev), n)}")
+        print(f"    of them scanner verdict     {sum(map(is_scanner, any_ev)):6}")
+        print(f"  scanner verdict outside them  {sum(1 for s in L if is_scanner(s) and s not in any_ev):6}")
+        print(f"  addresses with such a session {pct(len(flagged), len(addrs))}")
+        print(f"    all sessions of them        {pct(sum(1 for s in L if s['c'] in flagged), n)}")
+        print(f"    with no other session       {len({s['c'] for s in any_ev} - {s['c'] for s in L if s not in any_ev}):6}")
         for m, k in (("scanner", "crafted"), ("scanner", "client"), ("ja4t", "client"), ("scanner", "activity"),
                      ("fusion", "versions")):
             c = C.Counter(e.get(m, {}).get(k, (None,))[0] for e in ev)

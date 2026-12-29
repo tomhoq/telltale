@@ -8,8 +8,9 @@
 //! nothing from them. This method reads four other things:
 //!
 //! 1. *Craft* ([`craft`]): header fields a tool sets and no OS stack does.
-//!    ZMap's fixed IP ID, masscan's IP ID formula, Mirai's sequence number,
-//!    Nmap's OS-probe timestamp, a SYN with no options at all, an OS's option
+//!    ZMap's fixed IP ID and, since 4.1, its probe's window, missing DF and
+//!    option set, masscan's IP ID formula, Mirai's sequence number, Nmap's
+//!    OS-probe timestamp, a SYN with no options at all, an OS's option
 //!    layout at a TTL that OS never sends. These name
 //!    the tool from fields ja4t does not read, so where both speak, fusion
 //!    has two independent claims. Where they disagree, the craft is the
@@ -121,6 +122,23 @@ impl Method for Scanner {
         });
         let session_shape = shape(&sent);
         let mut crafted = syn.map(|o| craft::syn(o, &self.layouts)).unwrap_or_default();
+        // ZMap 4.1+'s probe. ZMap never completes a handshake, so a client
+        // that does is a real stack that happens to match. A RST from the
+        // client before any ACK is its kernel resetting a SYN-ACK it never
+        // asked for, as the host behind every ZMap probe does: Strong. Named
+        // before the layout check below, so its plain `scanner` does not
+        // take the place of the tool.
+        if let Some((artefact, confidence)) = crafted.zmap_probe.take() {
+            if session_shape != Shape::Connected {
+                let confidence = if session_shape == Shape::HalfOpen {
+                    Confidence::Strong
+                } else {
+                    confidence
+                };
+                crafted.artefacts.push(artefact);
+                crafted.name("zmap", confidence);
+            }
+        }
         // An OS's layout at a TTL that OS never sends: a tool copied the
         // layout. A client that completes the handshake is a real stack
         // whatever its TTL (changed by hand, say), so it is only flagged.
